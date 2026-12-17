@@ -43,7 +43,7 @@ def tests_coverage(context):
 def infra_test_start(context):
     """Run local unittest infrastructure."""
     context.run(
-        "docker-compose -f unittest-compose.yml up -d",
+        "docker compose -f unittest-compose.yml up -d",
     )
 
 
@@ -51,5 +51,5 @@ def infra_test_start(context):
 def infra_test_stop(context):
     """Stop local unittest infrastructure."""
     context.run(
-        "docker-compose -f unittest-compose.yml down",
+        "docker compose -f unittest-compose.yml down",
     )
