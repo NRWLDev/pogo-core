@@ -57,7 +57,7 @@ async def apply(
                 async with transaction(db, migration):
                     await migration.apply(db)
                     await sql.migration_applied(db, migration.id, migration.hash, schema_name=schema_name)
-        except Exception as e:  # noqa: PERF203
+        except Exception as e:
             msg = f"Failed to apply {migration.id}"
             raise error.BadMigrationError(msg) from e
 
@@ -87,6 +87,6 @@ async def rollback(  # noqa: PLR0913
                     await migration.rollback(db)
                     await sql.migration_unapplied(db, migration.id, schema_name=schema_name)
                     i += 1
-        except Exception as e:  # noqa: PERF203
+        except Exception as e:
             msg = f"Failed to rollback {migration.id}"
             raise error.BadMigrationError(msg) from e
