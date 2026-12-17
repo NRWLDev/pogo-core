@@ -1,9 +1,8 @@
 ---
-version: '3'
 services:
-  pogo_postgres_unit:
+  pogo_core_postgres_unit:
     image: postgres:14-alpine
-    container_name: pogo-postgres-test
+    container_name: pogo-core-postgres-test
     ports:
       - "5435:5432"
     environment:
@@ -11,8 +10,8 @@ services:
       POSTGRES_USER: unit
       POSTGRES_DB: unit
     networks:
-      - pogo-unit
+      - pogo-core-unit
 
 
 networks:
-  pogo-unit:
+  pogo-core-unit:
