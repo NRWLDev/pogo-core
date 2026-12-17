@@ -52,7 +52,7 @@ dev = [
     # Style
     "ruff >= 0.14.10",
     "pre-commit >= 3.0.2",
-    "ty >= 0.0.4",
+    "ty >= 1.0.0",
 
     # release
     "changelog-gen >= 0.13",

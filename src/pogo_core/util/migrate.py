@@ -19,7 +19,7 @@ logger_ = logging.getLogger(__name__)
 
 
 @contextlib.asynccontextmanager
-async def transaction(db: asyncpg.Connection, migration: Migration) -> t.AsyncIterator[None]:
+async def transaction(db: asyncpg.Connection, migration: Migration) -> t.AsyncGenerator[None, None]:
     tr = None
     if migration.use_transaction:
         tr = db.transaction()
