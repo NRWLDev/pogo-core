@@ -40,7 +40,7 @@ dependencies = [
 homepage = "https://github.com/NRWLDev/pogo-core"
 documentation = "https://nrwldev.github.io/pogo-core/"
 
-[project.optional-dependencies]
+[dependency-groups]
 dev = [
     # Tests
     "pytest-asyncio >= 1.3.0",
