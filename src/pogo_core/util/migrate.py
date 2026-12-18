@@ -59,9 +59,17 @@ async def apply(
             try:
                 if not migration.applied:
                     logger.warning("Applying %s", migration.id)
-                    async with transaction(db, migration):
+                    if migration.schema_name is not None:
+                        await sql.create_schema(db, schema_name=migration.schema_name)
+                    async with sql.search_path(db, migration.schema_name), transaction(db, migration):
                         await migration.apply(db)
-                        await sql.migration_applied(db, migration.id, migration.hash, schema_name=schema_name)
+                        await sql.migration_applied(
+                            db,
+                            migration.id,
+                            migration.hash,
+                            schema_name=migration.schema_name or schema_name,
+                            plugin=migration.plugin,
+                        )
             except Exception as e:
                 msg = f"Failed to apply {migration.id}"
                 raise error.BadMigrationError(msg) from e
@@ -93,9 +101,13 @@ async def rollback(  # noqa: PLR0913
                 if migration.applied and (count is None or i < count):
                     logger.warning("Rolling back %s", migration.id)
 
-                    async with transaction(db, migration):
+                    async with sql.search_path(db, migration.schema_name), transaction(db, migration):
                         await migration.rollback(db)
-                        await sql.migration_unapplied(db, migration.id, schema_name=schema_name)
+                        await sql.migration_unapplied(
+                            db,
+                            migration.id,
+                            schema_name=migration.schema_name or schema_name,
+                        )
                         i += 1
             except Exception as e:
                 msg = f"Failed to rollback {migration.id}"
