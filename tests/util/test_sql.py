@@ -62,6 +62,12 @@ async def assert_not_has_column(db_session, table_name, column_name):
     assert await has_column(db_session, table_name, column_name) is False
 
 
+async def upgrade_to(db_session, version):
+    for upgrade in sql.pogo_upgrades():
+        if upgrade.version <= version:
+            await sql.apply_upgrade(db_session, upgrade)
+
+
 async def assert_version_0(db_session):
     assert await sql.get_pogo_version(db_session) == 0
     await assert_primary_key_columns(db_session, "_pogo_migration", ["migration_hash"])
@@ -168,7 +174,7 @@ async def test_drop_schema(db_session):
 @pytest.mark.nosync
 async def test_v0_to_v1_upgrade_rolls_back_and_recovers(db_session):
     """Verify the v0->v1 upgrade is atomic and recoverable after a failure."""
-    await sql.v0_upgrade(db_session)
+    await upgrade_to(db_session, 0)
 
     await db_session.execute(
         "INSERT INTO public._pogo_migration (migration_hash, migration_id, applied) VALUES ($1, $2, now());",
@@ -224,7 +230,7 @@ async def test_v0_to_v1_upgrade_with_update_publication(db_session):
 
     https://cloud.google.com/datastream/docs/configure-cloudsql-psql
     """
-    await sql.v0_upgrade(db_session)
+    await upgrade_to(db_session, 0)
 
     await db_session.execute(
         "CREATE PUBLICATION _pogo_test_pub FOR TABLE public._pogo_migration WITH (publish = 'update');",
@@ -323,3 +329,23 @@ class TestLock:
         assert logger.warning.call_args == mock.call(
             "Could not release the pogo lock, the surrounding transaction has failed.",
         )
+
+
+def test_pogo_upgrades_are_contiguous():
+    upgrades = sql.pogo_upgrades()
+
+    assert [u.version for u in upgrades] == list(range(len(upgrades)))
+    assert [u.name for u in upgrades[:2]] == ["initial", "schema_name"]
+
+
+@pytest.mark.nosync
+async def test_ensure_pogo_sync_applies_only_newer_upgrades(db_session):
+    await upgrade_to(db_session, 0)
+
+    with mock.patch.object(sql, "apply_upgrade", wraps=sql.apply_upgrade) as apply_upgrade:
+        await sql.ensure_pogo_sync(db_session)
+        await sql.ensure_pogo_sync(db_session)
+
+    assert [c.args[1].version for c in apply_upgrade.call_args_list] == [1]
+    versions = await db_session.fetch("SELECT version FROM public._pogo_version ORDER BY version")
+    assert [r["version"] for r in versions] == [0, 1]
