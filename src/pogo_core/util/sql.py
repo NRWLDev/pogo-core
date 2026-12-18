@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import contextlib
+import logging
 import typing as t
 
 import asyncpg
@@ -9,6 +11,39 @@ from pogo_core.util import plugins
 
 if t.TYPE_CHECKING:
     from pathlib import Path
+
+    from pogo_core.types import Logger
+
+logger_ = logging.getLogger(__name__)
+
+# Advisory lock key shared by every pogo run against a database (first 8 bytes of sha256("pogo"), signed).
+LOCK_ID = 2858557222222929426
+
+
+def quote_identifier(name: str) -> str:
+    """Quote an identifier (such as a schema name) for interpolation into SQL."""
+    return '"' + name.replace('"', '""') + '"'
+
+
+@contextlib.asynccontextmanager
+async def lock(db: asyncpg.Connection, logger: Logger | logging.Logger | None = None) -> t.AsyncGenerator[None, None]:
+    """Hold the pogo advisory lock, waiting for any other run that holds it.
+
+    The lock is session level, so it spans the per-migration transactions, and is re-entrant on one connection.
+    """
+    logger = logger or logger_
+    if not await db.fetchval("SELECT pg_try_advisory_lock($1)", LOCK_ID):
+        logger.warning("Waiting for another pogo run to release its lock.")
+        await db.execute("SELECT pg_advisory_lock($1)", LOCK_ID)
+
+    try:
+        yield
+    finally:
+        try:
+            await db.execute("SELECT pg_advisory_unlock($1)", LOCK_ID)
+        except asyncpg.exceptions.InFailedSQLTransactionError:
+            # The caller's transaction is aborted: the lock is released when the connection closes or is reset.
+            logger.warning("Could not release the pogo lock, the surrounding transaction has failed.")
 
 
 async def get_connection(
@@ -22,7 +57,7 @@ async def get_connection(
     if schema_create:
         await create_schema(db, schema_name=schema_name)
 
-    await db.execute(f"SET search_path TO {schema_name}")
+    await db.execute(f"SET search_path TO {quote_identifier(schema_name)}")
     await ensure_pogo_sync(db)
 
     return db
@@ -92,7 +127,7 @@ async def v0_upgrade(db: asyncpg.Connection) -> None:
         await db.execute(stmt)
 
         stmt = """
-        INSERT INTO public._pogo_version (version, installed) VALUES (0, now());
+        INSERT INTO public._pogo_version (version, installed) VALUES (0, clock_timestamp());
         """
         await db.execute(stmt)
 
@@ -120,7 +155,7 @@ async def v1_upgrade(db: asyncpg.Connection) -> None:
         await db.execute(stmt)
 
         stmt = """
-        INSERT INTO public._pogo_version (version, installed) VALUES (1, now());
+        INSERT INTO public._pogo_version (version, installed) VALUES (1, clock_timestamp());
         """
         await db.execute(stmt)
 
@@ -142,15 +177,16 @@ async def get_pogo_version(db: asyncpg.Connection) -> int | None:
 
 
 async def ensure_pogo_sync(db: asyncpg.Connection) -> None:
-    version = await get_pogo_version(db)
+    async with lock(db):
+        version = await get_pogo_version(db)
 
-    if version is None:
-        await v0_upgrade(db)
-        version = 0
+        if version is None:
+            await v0_upgrade(db)
+            version = 0
 
-    if version == 0:
-        await v1_upgrade(db)
-        version = 1
+        if version == 0:
+            await v1_upgrade(db)
+            version = 1
 
 
 async def migration_applied(
@@ -167,7 +203,7 @@ async def migration_applied(
         schema_name,
         applied
     ) VALUES (
-        $1, $2, $3, now()
+        $1, $2, $3, clock_timestamp()
     )
     """
     await db.execute(stmt, migration_hash, migration_id, schema_name)
@@ -183,7 +219,7 @@ async def migration_unapplied(db: asyncpg.Connection, migration_id: str, *, sche
 
 async def create_schema(db: asyncpg.Connection, *, schema_name: str) -> None:
     stmt = f"""
-    CREATE SCHEMA IF NOT EXISTS "{schema_name}";
+    CREATE SCHEMA IF NOT EXISTS {quote_identifier(schema_name)};
     """
 
     await db.execute(stmt)
@@ -191,7 +227,7 @@ async def create_schema(db: asyncpg.Connection, *, schema_name: str) -> None:
 
 async def drop_schema(db: asyncpg.Connection, *, schema_name: str) -> None:
     stmt = f"""
-    DROP SCHEMA IF EXISTS "{schema_name}";
+    DROP SCHEMA IF EXISTS {quote_identifier(schema_name)};
     """
 
     await db.execute(stmt)

@@ -45,21 +45,26 @@ async def apply(
     include_plugins: bool = False,
 ) -> None:
     logger = logger or logger_
-    await sql.ensure_pogo_sync(db)
-    migrations = await sql.read_migrations(migrations_dir, db, schema_name=schema_name, include_plugins=include_plugins)
-    migrations = topological_sort([m.load() for m in migrations])
+    async with sql.lock(db, logger):
+        await sql.ensure_pogo_sync(db)
+        migrations = await sql.read_migrations(
+            migrations_dir,
+            db,
+            schema_name=schema_name,
+            include_plugins=include_plugins,
+        )
+        migrations = topological_sort([m.load() for m in migrations])
 
-    for migration in migrations:
-        try:
-            migration.load()
-            if not migration.applied:
-                logger.warning("Applying %s", migration.id)
-                async with transaction(db, migration):
-                    await migration.apply(db)
-                    await sql.migration_applied(db, migration.id, migration.hash, schema_name=schema_name)
-        except Exception as e:
-            msg = f"Failed to apply {migration.id}"
-            raise error.BadMigrationError(msg) from e
+        for migration in migrations:
+            try:
+                if not migration.applied:
+                    logger.warning("Applying %s", migration.id)
+                    async with transaction(db, migration):
+                        await migration.apply(db)
+                        await sql.migration_applied(db, migration.id, migration.hash, schema_name=schema_name)
+            except Exception as e:
+                msg = f"Failed to apply {migration.id}"
+                raise error.BadMigrationError(msg) from e
 
 
 async def rollback(  # noqa: PLR0913
@@ -72,21 +77,26 @@ async def rollback(  # noqa: PLR0913
     include_plugins: bool = False,
 ) -> None:
     logger = logger or logger_
-    await sql.ensure_pogo_sync(db)
-    migrations = await sql.read_migrations(migrations_dir, db, schema_name=schema_name, include_plugins=include_plugins)
-    migrations = reversed(list(topological_sort([m.load() for m in migrations])))
+    async with sql.lock(db, logger):
+        await sql.ensure_pogo_sync(db)
+        migrations = await sql.read_migrations(
+            migrations_dir,
+            db,
+            schema_name=schema_name,
+            include_plugins=include_plugins,
+        )
+        migrations = reversed(topological_sort([m.load() for m in migrations]))
 
-    i = 0
-    for migration in migrations:
-        try:
-            migration.load()
-            if migration.applied and (count is None or i < count):
-                logger.warning("Rolling back %s", migration.id)
+        i = 0
+        for migration in migrations:
+            try:
+                if migration.applied and (count is None or i < count):
+                    logger.warning("Rolling back %s", migration.id)
 
-                async with transaction(db, migration):
-                    await migration.rollback(db)
-                    await sql.migration_unapplied(db, migration.id, schema_name=schema_name)
-                    i += 1
-        except Exception as e:
-            msg = f"Failed to rollback {migration.id}"
-            raise error.BadMigrationError(msg) from e
+                    async with transaction(db, migration):
+                        await migration.rollback(db)
+                        await sql.migration_unapplied(db, migration.id, schema_name=schema_name)
+                        i += 1
+            except Exception as e:
+                msg = f"Failed to rollback {migration.id}"
+                raise error.BadMigrationError(msg) from e

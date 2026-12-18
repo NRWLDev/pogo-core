@@ -1,7 +1,9 @@
+import asyncio
 from unittest import mock
 
 import asyncpg.exceptions
 import pytest
+from asyncpg import connect
 
 from pogo_core.util import sql
 
@@ -231,3 +233,93 @@ async def test_v0_to_v1_upgrade_with_update_publication(db_session):
     await sql.ensure_pogo_sync(db_session)
 
     await assert_version_1(db_session)
+
+
+async def held_locks(db_session):
+    stmt = """
+    SELECT count(*) FROM pg_locks
+    WHERE locktype = 'advisory' AND pid = pg_backend_pid() AND objid = ($1::bigint & x'ffffffff'::bigint)
+    """
+    return await db_session.fetchval(stmt, sql.LOCK_ID)
+
+
+@pytest.mark.parametrize(
+    ("name", "expected"),
+    [
+        ("public", '"public"'),
+        ("MySchema", '"MySchema"'),
+        ('odd"name', '"odd""name"'),
+    ],
+)
+def test_quote_identifier(name, expected):
+    assert sql.quote_identifier(name) == expected
+
+
+@pytest.mark.nosync
+async def test_get_connection_mixed_case_schema():
+    db = await sql.get_connection("", schema_name="MySchema", schema_create=True)
+
+    await db.execute("CREATE TABLE unit_table()")
+
+    assert await db.fetchval("SELECT to_regclass('\"MySchema\".unit_table') IS NOT NULL") is True
+
+
+async def test_migration_applied_uses_clock_timestamp(db_session):
+    await sql.migration_applied(db_session, "migration_one", "hash_one", schema_name="public")
+    await sql.migration_applied(db_session, "migration_two", "hash_two", schema_name="public")
+
+    applied = await db_session.fetch("SELECT applied FROM public._pogo_migration ORDER BY applied")
+
+    assert applied[0]["applied"] < applied[1]["applied"]
+
+
+class TestLock:
+    async def test_held_and_released(self, db_session):
+        async with sql.lock(db_session):
+            assert await held_locks(db_session) == 1
+
+        assert await held_locks(db_session) == 0
+
+    async def test_reentrant(self, db_session):
+        async with sql.lock(db_session), sql.lock(db_session):
+            assert await held_locks(db_session) == 1
+
+        assert await held_locks(db_session) == 0
+
+    async def test_released_on_error(self, db_session):
+        with pytest.raises(RuntimeError):
+            async with sql.lock(db_session):
+                raise RuntimeError
+
+        assert await held_locks(db_session) == 0
+
+    async def test_waits_for_other_session(self, db_session, postgres_dsn):
+        logger = mock.Mock()
+        other = await connect(postgres_dsn)
+        try:
+            await other.execute("SELECT pg_advisory_lock($1)", sql.LOCK_ID)
+
+            async def locked():
+                async with sql.lock(db_session, logger):
+                    return True
+
+            task = asyncio.create_task(locked())
+            await asyncio.sleep(0.2)
+            assert not task.done()
+            assert logger.warning.call_args == mock.call("Waiting for another pogo run to release its lock.")
+
+            await other.execute("SELECT pg_advisory_unlock($1)", sql.LOCK_ID)
+            assert await asyncio.wait_for(task, timeout=5) is True
+        finally:
+            await other.close()
+
+    async def test_failed_transaction_keeps_original_error(self, db_session):
+        logger = mock.Mock()
+
+        with pytest.raises(asyncpg.exceptions.UndefinedTableError):
+            async with sql.lock(db_session, logger):
+                await db_session.execute("SELECT * FROM missing_table")
+
+        assert logger.warning.call_args == mock.call(
+            "Could not release the pogo lock, the surrounding transaction has failed.",
+        )
