@@ -1,8 +1,10 @@
 from __future__ import annotations
 
 import contextlib
+import dataclasses
 import logging
 import typing as t
+from importlib import resources
 
 import asyncpg
 
@@ -105,59 +107,34 @@ async def get_applied_migrations(db: asyncpg.Connection, *, schema_name: str) ->
     return {r["migration_id"] for r in results}
 
 
-async def v0_upgrade(db: asyncpg.Connection) -> None:
-    """Create pogo tables in v0 schema (single-column PK, no schema_name)."""
+@dataclasses.dataclass(frozen=True)
+class Upgrade:
+    """An upgrade of pogo's own tables, read from `pogo_core/upgrades/<version>_<name>.sql`."""
+
+    version: int
+    name: str
+    script: str
+
+
+def pogo_upgrades() -> list[Upgrade]:
+    """Return pogo's table upgrades, ordered by version."""
+    upgrades = []
+    for file in (resources.files("pogo_core") / "upgrades").iterdir():
+        if file.name.endswith(".sql"):
+            version, _, name = file.name.removesuffix(".sql").partition("_")
+            upgrades.append(Upgrade(int(version), name, file.read_text()))
+
+    return sorted(upgrades, key=lambda u: u.version)
+
+
+async def apply_upgrade(db: asyncpg.Connection, upgrade: Upgrade) -> None:
+    """Apply one table upgrade and record its version, atomically."""
     async with db.transaction():
-        stmt = """
-        CREATE TABLE public._pogo_migration (
-            migration_hash VARCHAR(64),  -- sha256 hash of the migration id
-            migration_id VARCHAR(255),   -- The migration id (ie path basename without extension)
-            applied TIMESTAMPTZ,         -- When this id was applied
-            PRIMARY KEY (migration_hash)
-        );
-        """
-        await db.execute(stmt)
-
-        stmt = """
-        CREATE TABLE public._pogo_version (
-            version INT NOT NULL PRIMARY KEY,
-            installed TIMESTAMPTZ
-        );
-        """
-        await db.execute(stmt)
-
-        stmt = """
-        INSERT INTO public._pogo_version (version, installed) VALUES (0, clock_timestamp());
-        """
-        await db.execute(stmt)
-
-
-async def v1_upgrade(db: asyncpg.Connection) -> None:
-    """Update pogo tables to v1 schema (multi-column PK, add schema_name)."""
-    async with db.transaction():
-        stmt = """
-        ALTER TABLE public._pogo_migration
-        ADD COLUMN schema_name VARCHAR(64);      -- Host schema for this set of migrations.
-        """
-        await db.execute(stmt)
-
-        stmt = """
-        UPDATE public._pogo_migration SET schema_name = 'public';
-        """
-        await db.execute(stmt)
-
-        stmt = """
-        ALTER TABLE public._pogo_migration
-        ALTER COLUMN schema_name SET NOT NULL,
-        DROP CONSTRAINT _pogo_migration_pkey,
-        ADD PRIMARY KEY (migration_hash, schema_name);
-        """
-        await db.execute(stmt)
-
-        stmt = """
-        INSERT INTO public._pogo_version (version, installed) VALUES (1, clock_timestamp());
-        """
-        await db.execute(stmt)
+        await db.execute(upgrade.script)
+        await db.execute(
+            "INSERT INTO public._pogo_version (version, installed) VALUES ($1, clock_timestamp())",
+            upgrade.version,
+        )
 
 
 async def get_pogo_version(db: asyncpg.Connection) -> int | None:
@@ -177,16 +154,12 @@ async def get_pogo_version(db: asyncpg.Connection) -> int | None:
 
 
 async def ensure_pogo_sync(db: asyncpg.Connection) -> None:
+    """Bring pogo's own tables up to date, applying each newer upgrade in order."""
     async with lock(db):
         version = await get_pogo_version(db)
-
-        if version is None:
-            await v0_upgrade(db)
-            version = 0
-
-        if version == 0:
-            await v1_upgrade(db)
-            version = 1
+        for upgrade in pogo_upgrades():
+            if version is None or upgrade.version > version:
+                await apply_upgrade(db, upgrade)
 
 
 async def migration_applied(
