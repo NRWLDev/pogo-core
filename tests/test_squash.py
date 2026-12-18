@@ -1,9 +1,12 @@
+import re
 from pathlib import Path
 from textwrap import dedent
+from unittest import mock
 
 import pytest
+from sqlglot import expressions as exp
 
-from pogo_core import migration, squash
+from pogo_core import error, migration, squash
 
 
 def test_remove_no_dependent(migration_file_factory):
@@ -621,3 +624,137 @@ def test_parse_identifier(statement, expected_identifier):
     parsed = squash.parse(statement)
 
     assert parsed.identifier == expected_identifier
+
+
+OBJECT_STATEMENTS = [
+    ("CREATE TYPE mood AS ENUM ('a');", "mood"),
+    ("DROP TYPE IF EXISTS mood;", "mood"),
+    ("CREATE DOMAIN positive AS int CHECK (VALUE > 0);", "positive"),
+    ("ALTER DOMAIN positive SET NOT NULL;", "positive"),
+    ("DROP DOMAIN IF EXISTS positive;", "positive"),
+    ("CREATE SEQUENCE seq START WITH 1 INCREMENT BY 1 NO MINVALUE NO MAXVALUE CACHE 1;", "seq"),
+    ("DROP SEQUENCE seq;", "seq"),
+    ("CREATE OR REPLACE VIEW vw AS SELECT 1;", "vw"),
+    ("DROP VIEW vw;", "vw"),
+    ("CREATE FUNCTION fn() RETURNS int AS $$ SELECT 1 $$ LANGUAGE sql;", "fn"),
+    (
+        "CREATE OR REPLACE FUNCTION fn() RETURNS trigger AS $$ BEGIN RETURN NEW; END; $$ LANGUAGE plpgsql;",
+        "fn",
+    ),
+    ("DROP FUNCTION fn();", "fn"),
+    ("CREATE ROLE reader;", None),
+]
+
+
+@pytest.mark.parametrize(("statement", "expected_identifier"), OBJECT_STATEMENTS)
+def test_parse_object_identifier(statement, expected_identifier):
+    assert squash.parse(statement).identifier == expected_identifier
+
+
+@pytest.mark.parametrize(("statement", "expected_identifier"), OBJECT_STATEMENTS)
+def test_parse_sqlglot_object_identifier(statement, expected_identifier):
+    assert squash.parse_sqlglot(statement).identifier == expected_identifier
+
+
+def test_parse_sqlglot_without_table(monkeypatch):
+    monkeypatch.setattr(
+        squash.sqlglot,
+        "parse_one",
+        mock.Mock(return_value=exp.Create(this=exp.Identifier(this="reader"), kind="ROLE")),
+    )
+
+    assert squash.parse_sqlglot("CREATE ROLE reader;").identifier is None
+
+
+def test_parse_error_is_bad_migration_error():
+    assert issubclass(squash.ParseError, error.BadMigrationError)
+
+
+def _sql(depends, body="-- migrate: apply\n-- migrate: rollback\n"):
+    return f"-- commit\n-- depends:{depends}\n\n{body}"
+
+
+def _python(depends, body=""):
+    return f'"""\nmigration message\n"""\n__depends__ = {depends}\n\nasync def apply(db): ...\n\nasync def rollback(db): ...\n{body}'
+
+
+def _remove(migration_file_factory, format_, parent_content, child_content, *, grandparents=()):
+    paths = [migration_file_factory(gp, "sql", _sql("")) for gp in grandparents]
+    paths.append(migration_file_factory("20210101_02_rando-parent", format_, parent_content))
+    paths.append(migration_file_factory("20210101_03_rando-child", format_, child_content))
+    migrations = [migration.Migration(path.stem, path, None).load() for path in paths]
+    parent, child = migrations[-2:]
+
+    squash.remove(parent, child)
+    return child.path.read_text(), child
+
+
+def test_remove_sql_rewrites_only_depends_line(migration_file_factory):
+    body = (
+        "-- migrate: apply\n"
+        "-- replaces 20210101_02_rando-parent\n"
+        "CREATE TABLE tbl (note text DEFAULT '20210101_02_rando-parent-extra');\n"
+        "-- migrate: rollback\n"
+        "DROP TABLE tbl;\n"
+    )
+
+    content, child = _remove(
+        migration_file_factory,
+        "sql",
+        _sql(" 20210101_01_rando-root"),
+        _sql(" 20210101_02_rando-parent", body),
+        grandparents=["20210101_01_rando-root"],
+    )
+
+    assert content == _sql(" 20210101_01_rando-root", body)
+    assert child.depends_ids == {"20210101_01_rando-root"}
+
+
+def test_remove_sql_multiple_parents_space_separated(migration_file_factory):
+    content, child = _remove(
+        migration_file_factory,
+        "sql",
+        _sql(" 20210101_01_rando-a 20210101_01_rando-b"),
+        _sql(" 20210101_01_rando-a 20210101_02_rando-parent"),
+        grandparents=["20210101_01_rando-a", "20210101_01_rando-b"],
+    )
+
+    assert "-- depends: 20210101_01_rando-a 20210101_01_rando-b\n" in content
+    assert child.depends_ids == {"20210101_01_rando-a", "20210101_01_rando-b"}
+
+
+def test_remove_python_rewrites_only_depends(migration_file_factory):
+    body = '# was 20210101_02_rando-parent\nNOTE = "20210101_02_rando-parent"\n'
+
+    content, child = _remove(
+        migration_file_factory,
+        "py",
+        _python('["20210101_01_rando-a", "20210101_01_rando-b"]'),
+        _python('["20210101_02_rando-parent"]', body),
+        grandparents=["20210101_01_rando-a", "20210101_01_rando-b"],
+    )
+
+    assert content == _python('["20210101_01_rando-a", "20210101_01_rando-b"]', body)
+    assert child.depends_ids == {"20210101_01_rando-a", "20210101_01_rando-b"}
+
+
+def test_remove_python_initial(migration_file_factory):
+    content, child = _remove(migration_file_factory, "py", _python("[]"), _python("['20210101_02_rando-parent']"))
+
+    assert "__depends__ = []\n" in content
+    assert child.depends == set()
+
+
+def test_replace_sql_dependency_missing():
+    with pytest.raises(error.BadMigrationError, match=re.escape("child.sql: No '-- depends:' found.")):
+        squash.replace_sql_dependency("-- migrate: apply\n", "parent", [], "child.sql")
+
+
+@pytest.mark.parametrize("content", ["", "__depends__ = DEPENDS\n", "__depends__ = [unknown]\n"])
+def test_replace_python_dependency_not_literal(content):
+    with pytest.raises(error.BadMigrationError, match=re.escape("child.py: No literal '__depends__' list found.")):
+        squash.replace_python_dependency(content, "parent", [], "child.py")
+
+
+def test_parse_without_name():
+    assert squash.parse("DROP TABLE;").identifier is None

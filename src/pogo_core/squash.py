@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import ast
 import logging
 import re
 import typing as t
@@ -11,6 +12,7 @@ import sqlglot
 import sqlparse
 from sqlglot import expressions as exp
 
+from pogo_core.error import BadMigrationError
 from pogo_core.migration import Migration
 
 if t.TYPE_CHECKING:
@@ -37,6 +39,44 @@ squash_sql_template: str = dedent(
 )
 
 
+SQL_DEPENDS = re.compile(r"^-- depends:(?P<ids>.*)$", re.MULTILINE)
+PYTHON_DEPENDS = re.compile(r"^__depends__\s*=\s*(?P<ids>\[[^\]]*\])", re.MULTILINE)
+
+
+def _replaced(ids: list[str], current: str, replacement: list[str]) -> list[str]:
+    """Replace `current` in `ids` with `replacement`, keeping order and dropping duplicates."""
+    new_ids = [r for id_ in ids for r in (replacement if id_ == current else [id_])]
+    return list(dict.fromkeys(new_ids))
+
+
+def replace_sql_dependency(content: str, current: str, replacement: list[str], name: str) -> str:
+    """Replace the `current` id in a sql migration's `-- depends:` line."""
+    m = SQL_DEPENDS.search(content)
+    if m is None:
+        msg = f"{name}: No '-- depends:' found."
+        raise BadMigrationError(msg)
+
+    ids = _replaced(m["ids"].split(), current, replacement)
+    line = " ".join(["-- depends:", *ids])
+    return content[: m.start()] + line + content[m.end() :]
+
+
+def replace_python_dependency(content: str, current: str, replacement: list[str], name: str) -> str:
+    """Replace the `current` id in a python migration's `__depends__` list."""
+    m = PYTHON_DEPENDS.search(content)
+    try:
+        ids = ast.literal_eval(m["ids"]) if m else None
+    except (ValueError, SyntaxError):
+        ids = None
+    if m is None or not isinstance(ids, list):
+        msg = f"{name}: No literal '__depends__' list found."
+        raise BadMigrationError(msg)
+
+    ids = _replaced(ids, current, replacement)
+    line = "__depends__ = [{}]".format(", ".join(f'"{id_}"' for id_ in ids))
+    return content[: m.start()] + line + content[m.end() :]
+
+
 def remove(
     current: Migration,
     dependent: Migration | None,
@@ -47,14 +87,11 @@ def remove(
     logger = logger or logger_
 
     logger.warning("Removing %s", current.id)
-    new_depends = ", ".join(current.depends_ids)
     if dependent:
         content = dependent.path.read_text()
-        dependent.path.write_text(
-            content.replace(current.id, new_depends)
-            # Handle python becoming initial migration.
-            .replace('__depends__ = [""]', "__depends__ = []"),
-        )
+        replacement = sorted(current.depends_ids)
+        rewrite = replace_sql_dependency if dependent.is_sql else replace_python_dependency
+        dependent.path.write_text(rewrite(content, current.id, replacement, dependent.path.name))
         dependent.load()
     if backup:
         current.path.rename(f"{current.path}.bak")
@@ -117,11 +154,40 @@ def write(
     return Migration(path.stem, path, set())
 
 
+# Object types whose name the sqlparse fallback extracts, the first one found in the statement wins.
+OBJECT_KEYWORDS = (
+    "TABLE",
+    "AGGREGATE",
+    "INDEX",
+    "SCHEMA",
+    "EXTENSION",
+    "TRIGGER",
+    "TYPE",
+    "DOMAIN",
+    "SEQUENCE",
+    "VIEW",
+    "FUNCTION",
+)
+
+
 @dataclass
 class ParsedStatement:
     statement: str
     statement_type: str
     identifier: str | None
+
+
+def _identifier(token: sqlparse.sql.Token | None) -> str | None:
+    if isinstance(token, (sqlparse.sql.Identifier, sqlparse.sql.Function)):
+        name = token.get_real_name()
+        if name is not None:
+            return name
+        # Grouped around a builtin name (`positive AS int`), which get_real_name skips.
+        token = token.token_first(skip_cm=True)
+    # sqlparse lexes names that match builtins (such as `positive`) as bare name tokens.
+    if token is not None and token.ttype in sqlparse.tokens.Name:
+        return token.value
+    return None
 
 
 def parse(statement: str, logger: Logger | logging.Logger | None = None) -> ParsedStatement:
@@ -133,15 +199,12 @@ def parse(statement: str, logger: Logger | logging.Logger | None = None) -> Pars
     identifier = None
     if type_ in ("CREATE", "ALTER", "DROP", "CREATE OR REPLACE"):
         idx, action = parsed.token_next_by(
-            m=[
-                (sqlparse.tokens.Keyword, "TABLE"),
-                (sqlparse.tokens.Keyword, "AGGREGATE"),
-                (sqlparse.tokens.Keyword, "INDEX"),
-                (sqlparse.tokens.Keyword, "SCHEMA"),
-                (sqlparse.tokens.Keyword, "EXTENSION"),
-                (sqlparse.tokens.Keyword, "TRIGGER"),
-            ],
+            m=[(sqlparse.tokens.Keyword, keyword) for keyword in OBJECT_KEYWORDS],
         )
+        if idx is None:
+            # An object type without an identifier to group by, callers report it.
+            logger.debug("parsed tokens: %s", parsed.tokens)
+            return ParsedStatement(statement, type_, None)
 
         exists_idx, _token = parsed.token_next_by(
             idx=idx,
@@ -161,26 +224,18 @@ def parse(statement: str, logger: Logger | logging.Logger | None = None) -> Pars
                 m=(sqlparse.tokens.Keyword, "ON"),
             )
             idx, ident_token = parsed.token_next(on_idx or c_idx or exists_idx or idx, skip_ws=True, skip_cm=True)
-            identifier = (
-                ident_token.get_real_name()
-                if isinstance(ident_token, (sqlparse.sql.Identifier, sqlparse.sql.Function))
-                else None
-            )
+            identifier = _identifier(ident_token)
         else:
-            # TABLE, AGGREGATE, IF [NOT] EXISTS EXTENSION.
+            # TABLE, AGGREGATE, IF [NOT] EXISTS EXTENSION, TYPE, DOMAIN, ...
             idx, ident_token = parsed.token_next(exists_idx or idx, skip_ws=True, skip_cm=True)
-            identifier = (
-                ident_token.get_real_name()
-                if isinstance(ident_token, (sqlparse.sql.Identifier, sqlparse.sql.Function))
-                else None
-            )
+            identifier = _identifier(ident_token)
 
     logger.debug("parsed tokens: %s", parsed.tokens)
 
     return ParsedStatement(statement, type_, identifier)
 
 
-class ParseError(Exception): ...
+class ParseError(BadMigrationError): ...
 
 
 def parse_sqlglot(statement: str, logger: Logger | logging.Logger | None = None) -> ParsedStatement:
@@ -198,7 +253,12 @@ def parse_sqlglot(statement: str, logger: Logger | logging.Logger | None = None)
     identifier = None
     if isinstance(parsed, (exp.Create, exp.Alter, exp.Drop)):
         ident = parsed.find(exp.Table)
-        identifier = ident.name if ident and ident.this is not None else str(ident).replace('"', "")
+        if ident is None:
+            identifier = None
+        elif ident.this is not None:
+            identifier = ident.name
+        else:
+            identifier = str(ident).replace('"', "")
     elif isinstance(parsed, exp.Command):
         # Unhandled syntax by sqlglot, fallback to sqlparse
         logger.warning("sqlglot failed to parse, falling back to sqlparse.")
