@@ -5,7 +5,6 @@ import asyncpg
 import pytest
 
 from pogo_core import types  # noqa: F401 Shut up test coverage on the imports in this module
-from pogo_core.migration import Migration
 from pogo_core.util import sql
 
 
@@ -57,14 +56,3 @@ def migration_file_factory(migrations):
         return p
 
     return factory
-
-
-@pytest.fixture(autouse=True)
-def _clear_migration_tracking():
-    # ClassVar remembers history across tests. Clear it every test.
-    try:
-        yield
-    except:  # noqa: E722, S110
-        pass
-    finally:
-        Migration._Migration__migrations = {}

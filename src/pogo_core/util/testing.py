@@ -18,15 +18,14 @@ async def apply(
     schema_name: str = "public",
     schema_create: bool = False,
 ) -> None:
-    if db is None and database_dsn is None:
+    if db is not None:
+        db_ = db
+    elif database_dsn is not None:
+        db_ = await sql.get_connection(database_dsn, schema_name=schema_name, schema_create=schema_create)
+    else:
         msg = "One of db or database_dsn are required to apply migrations."
         raise ValueError(msg)
 
-    db_ = (
-        db
-        if db is not None
-        else await sql.get_connection(database_dsn, schema_name=schema_name, schema_create=schema_create)  # ty: ignore[invalid-argument-type]
-    )
     try:
         await migrate.apply(db_, migrations, schema_name=schema_name)
     finally:
@@ -41,11 +40,14 @@ async def rollback(
     database_dsn: str | None = None,
     schema_name: str = "public",
 ) -> None:
-    if db is None and database_dsn is None:
+    if db is not None:
+        db_ = db
+    elif database_dsn is not None:
+        db_ = await sql.get_connection(database_dsn, schema_name=schema_name)
+    else:
         msg = "One of db or database_dsn are required to rollback migrations."
         raise ValueError(msg)
 
-    db_ = db if db is not None else await sql.get_connection(database_dsn, schema_name=schema_name)  # ty: ignore[invalid-argument-type]
     try:
         await migrate.rollback(db_, migrations, schema_name=schema_name)
     finally:

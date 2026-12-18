@@ -84,7 +84,7 @@ def test_remove_no_parent_with_dependent(migration_file_factory):
 
     squash.remove(m, m2)
 
-    assert m2.depends == set()
+    assert m2.depends_ids == set()
 
 
 def test_remove_python_no_parent_with_dependent(migration_file_factory):
@@ -135,7 +135,7 @@ def test_remove_python_no_parent_with_dependent(migration_file_factory):
 
     squash.remove(m, m2)
 
-    assert m2.depends == set()
+    assert m2.depends_ids == set()
 
 
 def test_remove_with_parent_with_dependent(migration_file_factory):
@@ -183,7 +183,7 @@ def test_remove_with_parent_with_dependent(migration_file_factory):
 
     squash.remove(m2, m3)
 
-    assert m3.depends == {m}
+    assert m3.depends_ids == {m.id}
 
 
 def test_write_short_circuits_for_file_squashed_to_self():
@@ -211,6 +211,7 @@ def test_squash_file_created(migration_file_factory):
     new = squash.write({}, {}, m, None, ["squash-1", "squash-2"])
 
     assert str(new.path) == f"{m.path}.squash"
+    assert new.id == m.id
 
 
 def test_message_maintained(migration_file_factory):
@@ -742,7 +743,7 @@ def test_remove_python_initial(migration_file_factory):
     content, child = _remove(migration_file_factory, "py", _python("[]"), _python("['20210101_02_rando-parent']"))
 
     assert "__depends__ = []\n" in content
-    assert child.depends == set()
+    assert child.depends_ids == set()
 
 
 def test_replace_sql_dependency_missing():

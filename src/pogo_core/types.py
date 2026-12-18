@@ -1,15 +1,15 @@
-from typing import Protocol
+import typing as t
 
 
-class Logger(Protocol):
-    def debug(self, msg, *args, **kwargs): ...  # noqa: ANN201, ANN001, ANN002, ANN003
+class Logger(t.Protocol):
+    """The logging methods pogo calls, satisfied by `logging.Logger`."""
 
-    def info(self, msg, *args, **kwargs): ...  # noqa: ANN201, ANN001, ANN002, ANN003
+    def debug(self, msg: object, *args: object) -> None: ...
 
-    def warning(self, msg, *args, **kwargs): ...  # noqa: ANN201, ANN001, ANN002, ANN003
+    def info(self, msg: object, *args: object) -> None: ...
 
-    def warn(self, msg, *args, **kwargs): ...  # noqa: ANN201, ANN001, ANN002, ANN003
+    def warning(self, msg: object, *args: object) -> None: ...
 
-    def error(self, msg, *args, **kwargs): ...  # noqa: ANN201, ANN001, ANN002, ANN003
+    def error(self, msg: object, *args: object) -> None: ...
 
-    def exception(self, msg, *args, exc_info=True, **kwargs): ...  # noqa: ANN201, ANN001, ANN002, ANN003
+    def exception(self, msg: object, *args: object) -> None: ...
