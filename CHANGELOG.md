@@ -1,5 +1,38 @@
 # Changelog
 
+## v0.2.0 - 2026-12-18
+
+### Bug fixes
+
+- Handle unknown statements when squashing and rewrite only dependency declarations [#23](https://github.com/NRWLDev/pogo-core/issues/23) [[6bddd42](https://github.com/NRWLDev/pogo-core/commit/6bddd428115604c864f35d2ea1c93845584130e0)]
+- Apply and record plugin migrations in the plugin's own schema [#24](https://github.com/NRWLDev/pogo-core/issues/24) [#22](https://github.com/NRWLDev/pogo-core/issues/22) [[6635730](https://github.com/NRWLDev/pogo-core/commit/663573000fd13246e4575f4d3cfceddfa6382af3)]
+- Serialise migration runs, quote schema names and load migrations once [#21](https://github.com/NRWLDev/pogo-core/issues/21) [[fc3d2e4](https://github.com/NRWLDev/pogo-core/commit/fc3d2e4dc70da6dc8966550ddad7dbfbaceb27f0)]
+- Restore correct docker compose usage. [[18a357a](https://github.com/NRWLDev/pogo-core/commit/18a357a3257d76955ba607f13446dc296db8d797)]
+
+### Features and Improvements
+
+- **Breaking** Drop support for Python 3.10 [[0a77461](https://github.com/NRWLDev/pogo-core/commit/0a77461d6ef22f65ec33bbee585af09ce8f42b1d)]
+
+### Miscellaneous
+
+- Refresh uv.lock dependencies and add Dependabot [[7682193](https://github.com/NRWLDev/pogo-core/commit/7682193c52c1a1884f64be984b5820d2761d8c1a)]
+- Bump the package version in uv.lock on release [[7401404](https://github.com/NRWLDev/pogo-core/commit/7401404b6283a3d283efcacdc6567421a709d2d4)]
+- Drop redundant ruff ignores [[74b3f25](https://github.com/NRWLDev/pogo-core/commit/74b3f25593dc30013d60797998439cce7a4a8a56)]
+- Update ty to 1.5.0 [[e3648e7](https://github.com/NRWLDev/pogo-core/commit/e3648e7ec077bdcb883178bfe5e52b770df581fb)]
+- Align ruff versions and drop preview formatting [[a03a03d](https://github.com/NRWLDev/pogo-core/commit/a03a03d7ed1a983345687dc741b4d15e2a9f831c)]
+- Migrate changelog generation from changelog-gen to git-cliff [[afd06d2](https://github.com/NRWLDev/pogo-core/commit/afd06d2b2f75a3b367f2ebd66aed25ffc2f7b154)]
+- Give local test infrastructure unique ports and names [[de113d4](https://github.com/NRWLDev/pogo-core/commit/de113d483683e5280c136c9568428380f00a55c8)]
+- Move dev dependencies to a dependency group [[06999c2](https://github.com/NRWLDev/pogo-core/commit/06999c28f72a971b0b4e1d3d5df2c351949463e2)]
+- Migrate from pre-commit to prek [[7907ba4](https://github.com/NRWLDev/pogo-core/commit/7907ba4e0f9695ad0afeacffe072bf0954c158ab)]
+- Drop macOS from most test matrices and cancel superseded runs [[1e95493](https://github.com/NRWLDev/pogo-core/commit/1e95493c57262ee9076a6384cde88198dfe9693c)]
+- Update GitHub Actions to current releases [[eed22b7](https://github.com/NRWLDev/pogo-core/commit/eed22b73ee3fc99e92b363e7253e8a5396e73242)]
+- Update ty to 1.x release. [[ba71de7](https://github.com/NRWLDev/pogo-core/commit/ba71de75accaa5967a81d6e58fea6d742bc63f92)]
+
+### Refactor
+
+- **Breaking** Remove the global migration registry and tidy migration parsing [#24](https://github.com/NRWLDev/pogo-core/issues/24) [[19d1a00](https://github.com/NRWLDev/pogo-core/commit/19d1a002032adf9f0042533c302f6ba42b064399)]
+- Apply pogo table upgrades from versioned SQL files [#28](https://github.com/NRWLDev/pogo-core/issues/28) [[1bd3704](https://github.com/NRWLDev/pogo-core/commit/1bd3704970111069670f8d3dfafaf8a6a3fe7cbe)]
+
 ## v0.1.6 - 2026-09-23
 
 ### Bug fixes
