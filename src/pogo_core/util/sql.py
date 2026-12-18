@@ -65,18 +65,24 @@ async def get_connection(
     return db
 
 
-async def read_migrations(
+async def read_migrations(  # noqa: PLR0913
     migrations_location: Path,
     db: asyncpg.Connection | None,
     *,
     schema_name: str,
     plugin: str = "",
+    plugin_schema: str | None = None,
     include_plugins: bool = False,
 ) -> list[Migration]:
-    applied_migrations = await get_applied_migrations(db, schema_name=schema_name) if db else set()
+    """Read migrations, and those of installed plugins if requested.
+
+    A plugin's migrations live in, and are tracked against, the plugin's own schema when it defines one, otherwise
+    the host's `schema_name`.
+    """
+    applied_migrations = await get_applied_migrations(db, schema_name=plugin_schema or schema_name) if db else set()
 
     migrations = [
-        Migration(path.stem, path, applied_migrations, plugin=plugin)
+        Migration(path.stem, path, applied_migrations, plugin=plugin, schema_name=plugin_schema)
         for path in migrations_location.iterdir()  # noqa: ASYNC240
         if path.suffix in {".py", ".sql"}
     ]
@@ -87,8 +93,9 @@ async def read_migrations(
             migrations_ = await read_migrations(
                 plugin_.migrations,
                 db,
-                schema_name=plugin_.schema or schema_name,
+                schema_name=schema_name,
                 plugin=plugin_name,
+                plugin_schema=plugin_.schema,
             )
             migrations.extend(migrations_)
 
@@ -168,18 +175,20 @@ async def migration_applied(
     migration_hash: str,
     *,
     schema_name: str,
+    plugin: str = "",
 ) -> None:
     stmt = """
     INSERT INTO public._pogo_migration (
         migration_hash,
         migration_id,
         schema_name,
+        plugin,
         applied
     ) VALUES (
-        $1, $2, $3, clock_timestamp()
+        $1, $2, $3, $4, clock_timestamp()
     )
     """
-    await db.execute(stmt, migration_hash, migration_id, schema_name)
+    await db.execute(stmt, migration_hash, migration_id, schema_name, plugin)
 
 
 async def migration_unapplied(db: asyncpg.Connection, migration_id: str, *, schema_name: str) -> None:
@@ -188,6 +197,23 @@ async def migration_unapplied(db: asyncpg.Connection, migration_id: str, *, sche
     WHERE migration_id = $1 AND schema_name = $2
     """
     await db.execute(stmt, migration_id, schema_name)
+
+
+@contextlib.asynccontextmanager
+async def search_path(db: asyncpg.Connection, schema_name: str | None) -> t.AsyncGenerator[None, None]:
+    """Run with `search_path` set to `schema_name`, restoring the current one after. None leaves it unchanged."""
+    if schema_name is None:
+        yield
+        return
+
+    current = await db.fetchval("SELECT current_setting('search_path')")
+    await db.execute(f"SET search_path TO {quote_identifier(schema_name)}")
+    try:
+        yield
+    finally:
+        # Ignore a failed caller's transaction, rolling it back reverts the SET.
+        with contextlib.suppress(asyncpg.exceptions.InFailedSQLTransactionError):
+            await db.execute("SELECT set_config('search_path', $1, false)", current)
 
 
 async def create_schema(db: asyncpg.Connection, *, schema_name: str) -> None:

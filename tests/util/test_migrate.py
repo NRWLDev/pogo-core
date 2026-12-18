@@ -12,21 +12,38 @@ from pogo_core.util import migrate, plugins, sql
 
 
 @pytest.fixture
-def package(cwd):
+def plugin_schema():
+    return None
+
+
+@pytest.fixture
+def package(cwd, plugin_schema, monkeypatch):
     p = cwd / "package"
     p.mkdir()
 
     with (p / "pogo.py").open("w") as f:
-        f.write("""
+        f.write(f"""
 from pathlib import Path
 
 from pogo_core.util.plugins import Plugin
 
-plugin = Plugin(Path(__file__).parent / "migrations")
+plugin = Plugin(Path(__file__).parent / "migrations", schema={plugin_schema!r})
 """)
 
-    sys.path.insert(0, str(cwd))
+    monkeypatch.syspath_prepend(str(cwd))
+    # Each test writes its own package, drop any imported by an earlier test.
+    for name in ("package", "package.pogo"):
+        monkeypatch.delitem(sys.modules, name, raising=False)
     return p
+
+
+@pytest.fixture
+def _plugin_entry_point(monkeypatch):
+    monkeypatch.setattr(
+        plugins,
+        "entry_points",
+        mock.Mock(return_value=[EntryPoint(name="name", group=None, value="package.pogo")]),
+    )
 
 
 @pytest.fixture
@@ -231,13 +248,8 @@ class TestApply(Base):
         )
         assert str(e.value) == "Failed to apply 20240318_01_12345-broken-apply"
 
-    @pytest.mark.usefixtures("_migration_two", "_package_migration_one")
-    async def test_package_migrations_applied(self, migrations, db_session, monkeypatch):
-        monkeypatch.setattr(
-            plugins,
-            "entry_points",
-            mock.Mock(return_value=[EntryPoint(name="name", group=None, value="package.pogo")]),
-        )
+    @pytest.mark.usefixtures("_migration_two", "_package_migration_one", "_plugin_entry_point")
+    async def test_package_migrations_applied(self, migrations, db_session):
         await migrate.apply(db_session, migrations, schema_name="public", include_plugins=True)
 
         await self.assert_tables(
@@ -321,3 +333,50 @@ class TestRollback(Base):
             ],
         )
         assert str(e.value) == "Failed to rollback 20240318_01_12345-broken-rollback"
+
+
+@pytest.mark.parametrize("plugin_schema", ["Plugin"])
+@pytest.mark.usefixtures("_migration_two", "_package_migration_one", "_plugin_entry_point")
+class TestPluginSchema:
+    async def tables(self, db_session):
+        stmt = """
+        SELECT schemaname, tablename
+        FROM pg_tables
+        WHERE schemaname IN ('public', 'Plugin')
+        ORDER BY schemaname, tablename
+        """
+        return [f"{r['schemaname']}.{r['tablename']}" for r in await db_session.fetch(stmt)]
+
+    async def recorded(self, db_session):
+        stmt = "SELECT migration_id, schema_name, plugin FROM public._pogo_migration ORDER BY migration_id"
+        return [tuple(r) for r in await db_session.fetch(stmt)]
+
+    async def test_applied_in_plugin_schema(self, migrations, db_session):
+        await db_session.execute("SET search_path TO public")
+
+        await migrate.apply(db_session, migrations, schema_name="public", include_plugins=True)
+        await migrate.apply(db_session, migrations, schema_name="public", include_plugins=True)
+
+        assert await self.tables(db_session) == [
+            "Plugin.package_table_one",
+            "public._pogo_migration",
+            "public._pogo_version",
+            "public.table_one",
+            "public.table_two",
+        ]
+        assert await self.recorded(db_session) == [
+            ("20240317_01_abcde-initial-migration", "public", ""),
+            ("20240317_02_12345-second-migration", "public", ""),
+            ("20250317_01_abcde-initial-migration", "Plugin", "name"),
+        ]
+        assert await db_session.fetchval("SELECT current_setting('search_path')") == "public"
+
+    async def test_rolled_back_from_plugin_schema(self, migrations, db_session):
+        await db_session.execute("SET search_path TO public")
+        await migrate.apply(db_session, migrations, schema_name="public", include_plugins=True)
+
+        await migrate.rollback(db_session, migrations, schema_name="public", include_plugins=True)
+
+        assert await self.tables(db_session) == ["public._pogo_migration", "public._pogo_version"]
+        assert await self.recorded(db_session) == []
+        assert await db_session.fetchval("SELECT current_setting('search_path')") == "public"

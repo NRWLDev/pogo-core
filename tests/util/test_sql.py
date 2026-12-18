@@ -5,7 +5,7 @@ import asyncpg.exceptions
 import pytest
 from asyncpg import connect
 
-from pogo_core.util import sql
+from pogo_core.util import plugins, sql
 
 
 async def assert_tables(db_session, tables):
@@ -85,6 +85,13 @@ async def assert_version_1(db_session):
         ],
     )
     await assert_has_column(db_session, "_pogo_migration", "schema_name")
+    await assert_not_has_column(db_session, "_pogo_migration", "plugin")
+
+
+async def assert_version_2(db_session):
+    assert await sql.get_pogo_version(db_session) == 2  # noqa: PLR2004
+    await assert_primary_key_columns(db_session, "_pogo_migration", ["migration_hash", "schema_name"])
+    await assert_has_column(db_session, "_pogo_migration", "plugin")
 
 
 @pytest.fixture(autouse=True)
@@ -205,7 +212,7 @@ async def test_v0_to_v1_upgrade_rolls_back_and_recovers(db_session):
 
     await sql.ensure_pogo_sync(db_session)
 
-    await assert_version_1(db_session)
+    await assert_version_2(db_session)
 
 
 @pytest.mark.nosync
@@ -238,7 +245,7 @@ async def test_v0_to_v1_upgrade_with_update_publication(db_session):
 
     await sql.ensure_pogo_sync(db_session)
 
-    await assert_version_1(db_session)
+    await assert_version_2(db_session)
 
 
 async def held_locks(db_session):
@@ -331,21 +338,104 @@ class TestLock:
         )
 
 
+@pytest.mark.nosync
+async def test_v1_to_v2_upgrade_keeps_existing_rows(db_session):
+    await upgrade_to(db_session, 1)
+    await assert_version_1(db_session)
+    await db_session.execute(
+        "INSERT INTO public._pogo_migration (migration_hash, migration_id, schema_name, applied) "
+        "VALUES ('hash', 'migration_id', 'public', now())",
+    )
+
+    await sql.ensure_pogo_sync(db_session)
+
+    await assert_version_2(db_session)
+    rows = await db_session.fetch("SELECT migration_id, schema_name, plugin FROM public._pogo_migration")
+    assert [dict(r) for r in rows] == [{"migration_id": "migration_id", "schema_name": "public", "plugin": ""}]
+
+
+async def test_migration_applied_records_plugin(db_session):
+    await sql.migration_applied(db_session, "migration_id", "migration_hash", schema_name="unit", plugin="plugin")
+
+    rows = await db_session.fetch("SELECT migration_id, schema_name, plugin FROM public._pogo_migration")
+    assert [dict(r) for r in rows] == [{"migration_id": "migration_id", "schema_name": "unit", "plugin": "plugin"}]
+
+
+class TestSearchPath:
+    async def test_switched_and_restored(self, db_session):
+        await db_session.execute("SET search_path TO public")
+        await sql.create_schema(db_session, schema_name="Unit")
+
+        async with sql.search_path(db_session, "Unit"):
+            assert await db_session.fetchval("SELECT current_setting('search_path')") == '"Unit"'
+
+        assert await db_session.fetchval("SELECT current_setting('search_path')") == "public"
+
+    async def test_none_unchanged(self, db_session):
+        await db_session.execute("SET search_path TO public")
+
+        async with sql.search_path(db_session, None):
+            assert await db_session.fetchval("SELECT current_setting('search_path')") == "public"
+
+        assert await db_session.fetchval("SELECT current_setting('search_path')") == "public"
+
+    async def test_failed_transaction_keeps_original_error(self, db_session):
+        with pytest.raises(asyncpg.exceptions.UndefinedTableError):
+            async with sql.search_path(db_session, "public"):
+                await db_session.execute("SELECT * FROM missing_table")
+
+
+class TestReadMigrations:
+    @pytest.fixture
+    def plugin_migrations(self, tmp_path):
+        p = tmp_path / "plugin_migrations"
+        p.mkdir()
+        (p / "20250101_01_abcde-plugin.sql").write_text(
+            "-- plugin\n-- depends:\n-- migrate: apply\n-- migrate: rollback\n",
+        )
+        return p
+
+    @pytest.fixture(autouse=True)
+    def _plugins(self, monkeypatch, plugin_migrations):
+        monkeypatch.setattr(
+            plugins,
+            "discover_migrations",
+            mock.Mock(
+                return_value=[
+                    ("inherits", plugins.Plugin(plugin_migrations)),
+                    ("owns", plugins.Plugin(plugin_migrations, schema="owned")),
+                ],
+            ),
+        )
+
+    async def test_plugin_schema(self, db_session, migrations):
+        result = await sql.read_migrations(migrations, db_session, schema_name="host", include_plugins=True)
+
+        assert [(m.plugin, m.schema_name) for m in result] == [("inherits", None), ("owns", "owned")]
+
+    async def test_applied_read_from_plugin_schema(self, db_session, migrations):
+        await sql.migration_applied(db_session, "20250101_01_abcde-plugin", "hash", schema_name="owned", plugin="owns")
+
+        result = await sql.read_migrations(migrations, db_session, schema_name="host", include_plugins=True)
+
+        assert [(m.plugin, m.applied) for m in result] == [("inherits", False), ("owns", True)]
+
+
 def test_pogo_upgrades_are_contiguous():
     upgrades = sql.pogo_upgrades()
 
     assert [u.version for u in upgrades] == list(range(len(upgrades)))
-    assert [u.name for u in upgrades[:2]] == ["initial", "schema_name"]
+    assert [u.name for u in upgrades[:3]] == ["initial", "schema_name", "plugin"]
 
 
 @pytest.mark.nosync
 async def test_ensure_pogo_sync_applies_only_newer_upgrades(db_session):
-    await upgrade_to(db_session, 0)
+    await upgrade_to(db_session, 1)
 
     with mock.patch.object(sql, "apply_upgrade", wraps=sql.apply_upgrade) as apply_upgrade:
         await sql.ensure_pogo_sync(db_session)
         await sql.ensure_pogo_sync(db_session)
 
-    assert [c.args[1].version for c in apply_upgrade.call_args_list] == [1]
+    assert [c.args[1].version for c in apply_upgrade.call_args_list] == [2]
     versions = await db_session.fetch("SELECT version FROM public._pogo_version ORDER BY version")
-    assert [r["version"] for r in versions] == [0, 1]
+    assert [r["version"] for r in versions] == [0, 1, 2]
