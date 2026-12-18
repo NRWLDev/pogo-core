@@ -53,3 +53,21 @@ def test_plugins_discovered(monkeypatch):
         ("no_schema", plugins.Plugin("./", schema=None)),
         ("schema", plugins.Plugin("./", schema="schema")),
     ]
+
+
+def test_plugins_with_same_name_sorted(monkeypatch):
+    monkeypatch.setattr(
+        plugins,
+        "entry_points",
+        mock.Mock(
+            return_value=[
+                PluginEntryPoint("name", plugins.Plugin("./b")),
+                PluginEntryPoint("name", plugins.Plugin("./a")),
+            ],
+        ),
+    )
+
+    assert plugins.discover_migrations() == [
+        ("name", plugins.Plugin("./b")),
+        ("name", plugins.Plugin("./a")),
+    ]

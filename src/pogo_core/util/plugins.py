@@ -18,4 +18,4 @@ def discover_migrations() -> list[tuple[str, Plugin]]:
         if hasattr(p, "plugin") and isinstance(p.plugin, Plugin):
             ret.append((plugin.name, p.plugin))
 
-    return sorted(ret)
+    return sorted(ret, key=lambda p: p[0])
