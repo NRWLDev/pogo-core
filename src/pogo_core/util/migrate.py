@@ -5,7 +5,7 @@ import logging
 import typing as t
 
 from pogo_core import error
-from pogo_core.migration import Migration, topological_sort
+from pogo_core.migration import load_migrations
 from pogo_core.util import sql
 
 if t.TYPE_CHECKING:
@@ -13,27 +13,15 @@ if t.TYPE_CHECKING:
 
     import asyncpg
 
+    from pogo_core.migration import Migration
     from pogo_core.types import Logger
 
 logger_ = logging.getLogger(__name__)
 
 
-@contextlib.asynccontextmanager
-async def transaction(db: asyncpg.Connection, migration: Migration) -> t.AsyncGenerator[None, None]:
-    tr = None
-    if migration.use_transaction:
-        tr = db.transaction()
-        await tr.start()
-
-    try:
-        yield
-    except Exception:
-        if tr:  # pragma: no cover
-            await tr.rollback()
-        raise
-    else:
-        if tr:
-            await tr.commit()
+def transaction(db: asyncpg.Connection, migration: Migration) -> t.AsyncContextManager[object]:
+    """Run a migration in its own transaction, unless it opts out with `transaction: false`."""
+    return db.transaction() if migration.use_transaction else contextlib.nullcontext()
 
 
 async def apply(
@@ -41,7 +29,7 @@ async def apply(
     migrations_dir: Path,
     *,
     schema_name: str,
-    logger: Logger | logging.Logger | None = None,
+    logger: Logger | None = None,
     include_plugins: bool = False,
 ) -> None:
     logger = logger or logger_
@@ -53,7 +41,7 @@ async def apply(
             schema_name=schema_name,
             include_plugins=include_plugins,
         )
-        migrations = topological_sort([m.load() for m in migrations])
+        migrations = load_migrations(migrations)
 
         for migration in migrations:
             try:
@@ -81,7 +69,7 @@ async def rollback(  # noqa: PLR0913
     *,
     schema_name: str,
     count: int | None = None,
-    logger: Logger | logging.Logger | None = None,
+    logger: Logger | None = None,
     include_plugins: bool = False,
 ) -> None:
     logger = logger or logger_
@@ -93,7 +81,7 @@ async def rollback(  # noqa: PLR0913
             schema_name=schema_name,
             include_plugins=include_plugins,
         )
-        migrations = reversed(topological_sort([m.load() for m in migrations]))
+        migrations = reversed(load_migrations(migrations))
 
         i = 0
         for migration in migrations:

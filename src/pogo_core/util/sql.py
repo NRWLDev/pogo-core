@@ -28,7 +28,7 @@ def quote_identifier(name: str) -> str:
 
 
 @contextlib.asynccontextmanager
-async def lock(db: asyncpg.Connection, logger: Logger | logging.Logger | None = None) -> t.AsyncGenerator[None, None]:
+async def lock(db: asyncpg.Connection, logger: Logger | None = None) -> t.AsyncGenerator[None, None]:
     """Hold the pogo advisory lock, waiting for any other run that holds it.
 
     The lock is session level, so it spans the per-migration transactions, and is re-entrant on one connection.

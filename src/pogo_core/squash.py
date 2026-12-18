@@ -80,7 +80,7 @@ def replace_python_dependency(content: str, current: str, replacement: list[str]
 def remove(
     current: Migration,
     dependent: Migration | None,
-    logger: Logger | logging.Logger | None = None,
+    logger: Logger | None = None,
     *,
     backup: bool = False,
 ) -> None:
@@ -112,7 +112,7 @@ def write(
     path = Path(f"{latest.path}.squash")
     template = squash_sql_template
     depends = f" {depends}" if depends else ""
-    message = f" {latest.__doc__}"
+    message = f" {latest.message}"
     # add comment for which migrations were squashed in
     squashed_comment = "\n-- squashed: ".join(squashed[:-1])
 
@@ -151,7 +151,7 @@ def write(
     )
     path.write_text(content)
 
-    return Migration(path.stem, path, set())
+    return Migration(latest.id, path, set())
 
 
 # Object types whose name the sqlparse fallback extracts, the first one found in the statement wins.
@@ -190,7 +190,7 @@ def _identifier(token: sqlparse.sql.Token | None) -> str | None:
     return None
 
 
-def parse(statement: str, logger: Logger | logging.Logger | None = None) -> ParsedStatement:
+def parse(statement: str, logger: Logger | None = None) -> ParsedStatement:
     logger = logger or logger_
     parsed = sqlparse.parse(statement)[0]
 
@@ -238,7 +238,7 @@ def parse(statement: str, logger: Logger | logging.Logger | None = None) -> Pars
 class ParseError(BadMigrationError): ...
 
 
-def parse_sqlglot(statement: str, logger: Logger | logging.Logger | None = None) -> ParsedStatement:
+def parse_sqlglot(statement: str, logger: Logger | None = None) -> ParsedStatement:
     logger = logger or logger_
     try:
         parsed = sqlglot.parse_one(statement, read="postgres", dialect="postgres")
