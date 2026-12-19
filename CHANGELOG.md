@@ -1,5 +1,11 @@
 # Changelog
 
+## v0.2.2 - 2026-12-19
+
+### Features and Improvements
+
+- Record the plugin name when applying a plugin's migrations with migrate.apply [#36](https://github.com/NRWLDev/pogo-core/issues/36) [[20b6b3d](https://github.com/NRWLDev/pogo-core/commit/20b6b3de0954478efd8ca0305f99bf9c3944edc0)]
+
 ## v0.2.1 - 2026-12-19
 
 ### Bug fixes
