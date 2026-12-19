@@ -263,6 +263,38 @@ class TestApply(Base):
             ],
         )
 
+    @pytest.mark.usefixtures("_migration_two")
+    async def test_migrations_recorded_without_plugin(self, migrations, db_session):
+        await migrate.apply(db_session, migrations, schema_name="public")
+
+        stmt = "SELECT migration_id, schema_name, plugin FROM public._pogo_migration ORDER BY migration_id"
+        assert [tuple(r) for r in await db_session.fetch(stmt)] == [
+            ("20240317_01_abcde-initial-migration", "public", ""),
+            ("20240317_02_12345-second-migration", "public", ""),
+        ]
+
+    @pytest.mark.usefixtures("_package_migration_one")
+    async def test_plugin_migrations_applied_directly_recorded_with_plugin(self, package_migrations, db_session):
+        # A plugin's own runner: its migrations directory, its plugin name, no plugin discovery.
+        await migrate.apply(db_session, package_migrations, schema_name="public", plugin="name")
+        await migrate.apply(db_session, package_migrations, schema_name="public", plugin="name")
+
+        stmt = "SELECT migration_id, schema_name, plugin FROM public._pogo_migration ORDER BY migration_id"
+        assert [tuple(r) for r in await db_session.fetch(stmt)] == [
+            ("20250317_01_abcde-initial-migration", "public", "name"),
+        ]
+
+    @pytest.mark.usefixtures("_migration_two", "_package_migration_one", "_plugin_entry_point")
+    async def test_plugin_names_discovered_plugins_unchanged(self, migrations, db_session):
+        await migrate.apply(db_session, migrations, schema_name="public", include_plugins=True, plugin="host")
+
+        stmt = "SELECT migration_id, plugin FROM public._pogo_migration ORDER BY migration_id"
+        assert [tuple(r) for r in await db_session.fetch(stmt)] == [
+            ("20240317_01_abcde-initial-migration", "host"),
+            ("20240317_02_12345-second-migration", "host"),
+            ("20250317_01_abcde-initial-migration", "name"),
+        ]
+
 
 class TestRollback(Base):
     @pytest.mark.usefixtures("migrations")
