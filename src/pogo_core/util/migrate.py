@@ -24,14 +24,21 @@ def transaction(db: asyncpg.Connection, migration: Migration) -> t.AsyncContextM
     return db.transaction() if migration.use_transaction else contextlib.nullcontext()
 
 
-async def apply(
+async def apply(  # noqa: PLR0913
     db: asyncpg.Connection,
     migrations_dir: Path,
     *,
     schema_name: str,
     logger: Logger | None = None,
     include_plugins: bool = False,
+    plugin: str = "",
 ) -> None:
+    """Apply the unapplied migrations in `migrations_dir`, and those of installed plugins if requested.
+
+    `plugin` names the plugin that owns `migrations_dir`, recorded with each migration applied from it: pass it when
+    applying a plugin's migrations directly, so they are recorded as `include_plugins` records them. Plugins found
+    with `include_plugins` are always recorded under their entry point names.
+    """
     logger = logger or logger_
     async with sql.lock(db, logger):
         await sql.ensure_pogo_sync(db)
@@ -39,6 +46,7 @@ async def apply(
             migrations_dir,
             db,
             schema_name=schema_name,
+            plugin=plugin,
             include_plugins=include_plugins,
         )
         migrations = load_migrations(migrations)
