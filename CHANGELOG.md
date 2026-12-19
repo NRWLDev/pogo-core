@@ -1,5 +1,11 @@
 # Changelog
 
+## v0.2.3 - 2026-12-19
+
+### Features and Improvements
+
+- Search migrations for text, and order migrations as they were applied [#8](https://github.com/NRWLDev/pogo-core/issues/8) [[6404f93](https://github.com/NRWLDev/pogo-core/commit/6404f93c49c235f6c623170bfe089acc1c31ed67)]
+
 ## v0.2.2 - 2026-12-19
 
 ### Features and Improvements
