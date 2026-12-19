@@ -151,6 +151,22 @@ async def test_migration_applied(db_session, schema):
 
 
 @pytest.mark.parametrize("schema", [None, "unit"])
+async def test_get_applied_times(db_session, schema):
+    if schema:
+        db_session = await sql.get_connection("", schema_name=schema, schema_create=True)
+
+    schema = schema or "public"
+    await sql.migration_applied(db_session, "first", "first_hash", schema_name=schema)
+    await sql.migration_applied(db_session, "second", "second_hash", schema_name=schema)
+    await sql.migration_applied(db_session, "elsewhere", "elsewhere_hash", schema_name="other")
+
+    times = await sql.get_applied_times(db_session, schema_name=schema)
+
+    assert sorted(times) == ["first", "second"]
+    assert times["first"] < times["second"]
+
+
+@pytest.mark.parametrize("schema", [None, "unit"])
 async def test_migration_unapplied(db_session, schema):
     if schema:
         db_session = await sql.get_connection("", schema_name=schema, schema_create=True)

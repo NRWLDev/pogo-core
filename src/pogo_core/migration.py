@@ -13,6 +13,7 @@ from pogo_core import error
 from pogo_core.util import topologicalsort
 
 if t.TYPE_CHECKING:
+    import datetime as dt
     from pathlib import Path
 
 
@@ -201,3 +202,16 @@ def find_heads(migrations: t.Iterable[Migration]) -> list[Migration]:
     migration_list = list(migrations)
     dependents = set().union(*(m.depends_ids for m in migration_list))
     return [m for m in migration_list if m.id not in dependents]
+
+
+def applied_order(migrations: t.Iterable[Migration], applied: t.Mapping[str, dt.datetime]) -> list[Migration]:
+    """Order sorted migrations as they were applied.
+
+    Applied migrations come first, by when they were applied (`applied`, by migration id), then the unapplied ones in
+    the order given. Migrations that don't depend on each other can be applied in either order, so only the database
+    knows which ran last.
+    """
+    migration_list = list(migrations)
+    position = {m.id: i for i, m in enumerate(migration_list)}
+    done = sorted((m for m in migration_list if m.id in applied), key=lambda m: (applied[m.id], position[m.id]))
+    return done + [m for m in migration_list if m.id not in applied]
