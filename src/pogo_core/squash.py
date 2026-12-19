@@ -238,17 +238,24 @@ def parse(statement: str, logger: Logger | None = None) -> ParsedStatement:
 class ParseError(BadMigrationError): ...
 
 
+# sqlglot describes tokens by their repr, e.g. "Expected table name but got <Token token_type: ..., text: (, ...>".
+TOKEN_REPR = re.compile(r"<Token token_type: [^,]+, text: (?P<text>.*?), line: \d+, col: \d+, .*?>")
+
+
+def parse_error_message(e: sqlglot.errors.ParseError) -> str:
+    """Describe a sqlglot parse error as `<description>. Line: <n>, Column: <n>`, with tokens shown by their text."""
+    error = e.errors[0] if e.errors else {"description": str(e).splitlines()[0]}
+    description = TOKEN_REPR.sub(r"\g<text>", str(error["description"])).rstrip(".")
+    location = f" Line: {error['line']}, Column: {error['col']}" if "line" in error else ""
+    return f"{description}.{location}"
+
+
 def parse_sqlglot(statement: str, logger: Logger | None = None) -> ParsedStatement:
     logger = logger or logger_
     try:
         parsed = sqlglot.parse_one(statement, read="postgres", dialect="postgres")
-    except sqlglot.errors.ParseError as e:  # pragma: no cover
-        # This issue no longer occurs as sqlglot covers Locks. Keeping in case it returns for another syntax.
-        r = r"(?P<msg>Expected table name but got) (<.*text: )?(?P<text>\w+)(, .*>)?\. Line (?P<line>\d+), Col: (?P<column>\d+)\.\n(?P<statement>.*)"
-        m = re.match(r, str(e))
-        m = t.cast("re.Match[str]", m)
-        msg = "{msg} {text}. Line: {line}, Column: {column}".format(**m.groupdict())
-        raise ParseError(msg) from e
+    except sqlglot.errors.ParseError as e:
+        raise ParseError(parse_error_message(e)) from e
 
     identifier = None
     if isinstance(parsed, (exp.Create, exp.Alter, exp.Drop)):
