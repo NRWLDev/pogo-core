@@ -1,3 +1,4 @@
+import datetime as dt
 import inspect
 import random
 from pathlib import Path
@@ -787,3 +788,27 @@ class TestFindHeads:
 
         migrations = [m3.load(), m2.load(), m.load()]
         assert migration.find_heads(migrations) == [m3]
+
+
+class TestAppliedOrder:
+    @pytest.fixture
+    def sorted_migrations(self, migration_file_factory):
+        ids = ["20210101_01_aaaaa-one", "20210101_02_bbbbb-two", "20210101_03_ccccc-three", "20210101_04_ddddd-four"]
+        return [migration.Migration(i, migration_file_factory(i, "sql", ""), None) for i in ids]
+
+    def test_applied_by_time_then_unapplied_in_given_order(self, sorted_migrations):
+        one, two, three, four = sorted_migrations
+        start = dt.datetime(2024, 1, 1, tzinfo=dt.UTC)
+        # two and three are independent heads: three was applied first.
+        applied = {one.id: start, three.id: start + dt.timedelta(seconds=1), two.id: start + dt.timedelta(seconds=2)}
+
+        assert migration.applied_order(sorted_migrations, applied) == [one, three, two, four]
+
+    def test_ties_keep_given_order(self, sorted_migrations):
+        one, two, three, four = sorted_migrations
+        start = dt.datetime(2024, 1, 1, tzinfo=dt.UTC)
+
+        assert migration.applied_order(sorted_migrations, {two.id: start, one.id: start}) == [one, two, three, four]
+
+    def test_nothing_applied_keeps_given_order(self, sorted_migrations):
+        assert migration.applied_order(sorted_migrations, {}) == sorted_migrations

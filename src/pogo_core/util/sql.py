@@ -12,6 +12,7 @@ from pogo_core.migration import Migration
 from pogo_core.util import plugins
 
 if t.TYPE_CHECKING:
+    import datetime as dt
     from pathlib import Path
 
     from pogo_core.types import Logger
@@ -112,6 +113,20 @@ async def get_applied_migrations(db: asyncpg.Connection, *, schema_name: str) ->
     results = await db.fetch(stmt, schema_name)
 
     return {r["migration_id"] for r in results}
+
+
+async def get_applied_times(db: asyncpg.Connection, *, schema_name: str) -> dict[str, dt.datetime]:
+    """Return when each applied migration in `schema_name` was applied, by migration id."""
+    stmt = """
+    SELECT
+        migration_id,
+        applied
+    FROM public._pogo_migration
+    WHERE schema_name = $1
+    """
+    results = await db.fetch(stmt, schema_name)
+
+    return {r["migration_id"]: r["applied"] for r in results}
 
 
 @dataclasses.dataclass(frozen=True)
