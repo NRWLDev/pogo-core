@@ -37,20 +37,20 @@ def compile_pattern(pattern: str, *, regex: bool = False, ignore_case: bool = Fa
     return re.compile(pattern if regex else re.escape(pattern), re.IGNORECASE if ignore_case else 0)
 
 
-def _lines(migration: Migration) -> t.Iterator[tuple[int, str, Section | None]]:
+def lines(migration: Migration) -> t.Iterator[tuple[int, str, Section | None]]:
     """Yield the searchable lines of a migration with their numbers and sections.
 
     In a sql migration, the apply and rollback sections (not the header or the section markers); in a python
-    migration, every line.
+    migration, every line, with no section. Useful for showing context around matches.
     """
-    lines = migration.path.read_text().splitlines()
+    file_lines = migration.path.read_text().splitlines()
     if not migration.is_sql:
-        for line_number, line in enumerate(lines, start=1):
+        for line_number, line in enumerate(file_lines, start=1):
             yield line_number, line, None
         return
 
     section: Section | None = None
-    for line_number, line in enumerate(lines, start=1):
+    for line_number, line in enumerate(file_lines, start=1):
         if APPLY_MARKER in line:
             section = "apply"
         elif ROLLBACK_MARKER in line:
@@ -74,7 +74,7 @@ def search(
     compiled = compile_pattern(pattern, regex=regex, ignore_case=ignore_case)
     results = []
     for migration in migrations:
-        matches = [Match(n, line, section) for n, line, section in _lines(migration) if compiled.search(line)]
+        matches = [Match(n, line, section) for n, line, section in lines(migration) if compiled.search(line)]
         if matches:
             results.append(Result(migration, matches))
     return results

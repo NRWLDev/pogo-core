@@ -134,3 +134,11 @@ def test_regex(stats):
 def test_invalid_regex(stats):
     with pytest.raises(re.error):
         search.search([stats], "(day", regex=True)
+
+
+def test_lines_with_sections(created):
+    assert list(search.lines(created)) == [
+        (5, "CREATE MATERIALIZED VIEW project_stats AS SELECT day FROM project;", "apply"),
+        (6, "", "apply"),
+        (8, "DROP MATERIALIZED VIEW project_stats;", "rollback"),
+    ]
