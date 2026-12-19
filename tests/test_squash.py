@@ -4,6 +4,7 @@ from textwrap import dedent
 from unittest import mock
 
 import pytest
+import sqlglot
 from sqlglot import expressions as exp
 
 from pogo_core import error, migration, squash
@@ -669,6 +670,29 @@ def test_parse_sqlglot_without_table(monkeypatch):
 
 def test_parse_error_is_bad_migration_error():
     assert issubclass(squash.ParseError, error.BadMigrationError)
+
+
+@pytest.mark.parametrize(
+    ("statement", "message"),
+    [
+        ("DROP TABLE;", "Expected table name but got SENTINEL. Line: 1, Column: 10"),
+        ("CREATE TABLE (id int);", "Expected table name but got (. Line: 1, Column: 14"),
+        ("UPDATE SET id = 1;", "Invalid expression / Unexpected token. Line: 1, Column: 15"),
+        ("INSERT INTO one VALUES (1", "Expecting ). Line: 1, Column: 25"),
+    ],
+)
+def test_parse_sqlglot_invalid_statement(statement, message):
+    with pytest.raises(squash.ParseError) as e:
+        squash.parse_sqlglot(statement)
+
+    assert str(e.value) == message
+
+
+def test_parse_error_message_without_details():
+    # sqlglot errors raised outside the parser can carry no structured details.
+    e = sqlglot.errors.ParseError("Something went wrong.\n  details")
+
+    assert squash.parse_error_message(e) == "Something went wrong."
 
 
 def _sql(depends, body="-- migrate: apply\n-- migrate: rollback\n"):
