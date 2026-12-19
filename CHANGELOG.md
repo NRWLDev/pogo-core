@@ -1,5 +1,15 @@
 # Changelog
 
+## v0.2.1 - 2026-12-19
+
+### Bug fixes
+
+- Report every sqlglot parse error as a ParseError [#32](https://github.com/NRWLDev/pogo-core/issues/32) [[61dfdc0](https://github.com/NRWLDev/pogo-core/commit/61dfdc02bda9d675336a11e9b8ae3e6190e911ba)]
+
+### Features and Improvements
+
+- Let the testing helpers apply plugin migrations and take a logger [#81](https://github.com/NRWLDev/pogo-core/issues/81) [#34](https://github.com/NRWLDev/pogo-core/issues/34) [[fcd8858](https://github.com/NRWLDev/pogo-core/commit/fcd8858a4c27c9e190f5f7261521c92e6e9f0498)]
+
 ## v0.2.0 - 2026-12-18
 
 ### Bug fixes
