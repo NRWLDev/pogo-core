@@ -18,6 +18,8 @@ async def test_apply(monkeypatch, db_session, cwd):
         db_session,
         cwd / "migrations",
         schema_name="public",
+        logger=None,
+        include_plugins=False,
     )
 
 
@@ -31,6 +33,8 @@ async def test_apply_loads_db(monkeypatch, cwd):
         mock_session,
         cwd / "migrations",
         schema_name="public",
+        logger=None,
+        include_plugins=False,
     )
     assert mock_session.close.call_count == 1
 
@@ -48,6 +52,8 @@ async def test_rollback(monkeypatch, db_session, cwd):
         db_session,
         cwd / "migrations",
         schema_name="public",
+        logger=None,
+        include_plugins=False,
     )
 
 
@@ -61,5 +67,23 @@ async def test_rollback_loads_db(monkeypatch, cwd):
         mock_session,
         cwd / "migrations",
         schema_name="public",
+        logger=None,
+        include_plugins=False,
     )
     assert mock_session.close.call_count == 1
+
+
+@pytest.mark.parametrize("helper", ["apply", "rollback"])
+async def test_options_passed_through(helper, monkeypatch, db_session, cwd):
+    monkeypatch.setattr(testing.migrate, helper, mock.AsyncMock())
+    logger = mock.Mock()
+
+    await getattr(testing, helper)(cwd / "migrations", db=db_session, include_plugins=True, logger=logger)
+
+    assert getattr(testing.migrate, helper).call_args == mock.call(
+        db_session,
+        cwd / "migrations",
+        schema_name="public",
+        logger=logger,
+        include_plugins=True,
+    )
