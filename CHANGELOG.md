@@ -1,5 +1,11 @@
 # Changelog
 
+## v0.2.5 - 2026-12-21
+
+### Bug fixes
+
+- Roll back migrations latest applied first [#42](https://github.com/NRWLDev/pogo-core/issues/42) [[1daf485](https://github.com/NRWLDev/pogo-core/commit/1daf48597cb1bd4e07e65d872ac616921338d4f5)]
+
 ## v0.2.4 - 2026-12-21
 
 ### Features and Improvements
