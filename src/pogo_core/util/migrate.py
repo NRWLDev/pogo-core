@@ -5,7 +5,7 @@ import logging
 import typing as t
 
 from pogo_core import error
-from pogo_core.migration import load_migrations
+from pogo_core.migration import applied_order, load_migrations
 from pogo_core.util import sql
 
 if t.TYPE_CHECKING:
@@ -80,6 +80,12 @@ async def rollback(  # noqa: PLR0913
     logger: Logger | None = None,
     include_plugins: bool = False,
 ) -> None:
+    """Roll back the latest `count` applied migrations (all if None), and those of installed plugins if requested.
+
+    Migrations are rolled back latest applied first, as recorded in the database: migrations that don't depend on each
+    other (such as a plugin's and the project's) can be applied in either order, so only the database knows which ran
+    last. A migration is never rolled back while one that depends on it is applied.
+    """
     logger = logger or logger_
     async with sql.lock(db, logger):
         await sql.ensure_pogo_sync(db)
@@ -89,22 +95,33 @@ async def rollback(  # noqa: PLR0913
             schema_name=schema_name,
             include_plugins=include_plugins,
         )
-        migrations = reversed(load_migrations(migrations))
+        applied = [m for m in load_migrations(migrations) if m.applied]
+        times = {
+            schema: await sql.get_applied_times(db, schema_name=schema)
+            for schema in {m.schema_name or schema_name for m in applied}
+        }
+        applied_times = {m.id: times[m.schema_name or schema_name][m.id] for m in applied}
+        still_applied = {m.id for m in applied}
 
-        i = 0
-        for migration in migrations:
+        for migration in list(reversed(applied_order(applied, applied_times)))[:count]:
+            dependents = sorted(m.id for m in applied if migration.id in m.depends_ids and m.id in still_applied)
+            if dependents:
+                msg = (
+                    f"Can't roll back {migration.id} while {', '.join(dependents)}, which depends on it, is applied: "
+                    "the recorded application order disagrees with the migration dependencies."
+                )
+                raise error.BadMigrationError(msg)
             try:
-                if migration.applied and (count is None or i < count):
-                    logger.warning("Rolling back %s", migration.id)
+                logger.warning("Rolling back %s", migration.id)
 
-                    async with sql.search_path(db, migration.schema_name), transaction(db, migration):
-                        await migration.rollback(db)
-                        await sql.migration_unapplied(
-                            db,
-                            migration.id,
-                            schema_name=migration.schema_name or schema_name,
-                        )
-                        i += 1
+                async with sql.search_path(db, migration.schema_name), transaction(db, migration):
+                    await migration.rollback(db)
+                    await sql.migration_unapplied(
+                        db,
+                        migration.id,
+                        schema_name=migration.schema_name or schema_name,
+                    )
             except Exception as e:
                 msg = f"Failed to rollback {migration.id}"
                 raise error.BadMigrationError(msg) from e
+            still_applied.discard(migration.id)

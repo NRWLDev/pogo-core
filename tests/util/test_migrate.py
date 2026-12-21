@@ -367,6 +367,63 @@ class TestRollback(Base):
         assert str(e.value) == "Failed to rollback 20240318_01_12345-broken-rollback"
 
 
+@pytest.mark.parametrize("plugin_schema", [None, "Plugin"])
+@pytest.mark.usefixtures("_migration_one", "_package_migration_one", "_plugin_entry_point")
+class TestRollbackOrder:
+    """Migrations that don't depend on each other are rolled back latest applied first, whatever their sort order."""
+
+    async def tables(self, db_session):
+        stmt = """
+        SELECT tablename
+        FROM pg_tables
+        WHERE schemaname IN ('public', 'Plugin') AND tablename NOT LIKE '\\_pogo%'
+        ORDER BY tablename
+        """
+        return [r["tablename"] for r in await db_session.fetch(stmt)]
+
+    def write_migration_two(self, migrations):
+        (migrations / "20240317_02_12345-second-migration.sql").write_text(
+            "-- second migration\n-- depends: 20240317_01_abcde-initial-migration\n\n"
+            "-- migrate: apply\nCREATE TABLE table_two();\n\n-- migrate: rollback\nDROP TABLE table_two;\n",
+        )
+
+    async def test_project_migration_applied_after_plugin_rolled_back_first(self, migrations, db_session):
+        await migrate.apply(db_session, migrations, schema_name="public", include_plugins=True)
+        self.write_migration_two(migrations)
+        await migrate.apply(db_session, migrations, schema_name="public", include_plugins=True)
+
+        await migrate.rollback(db_session, migrations, schema_name="public", count=1, include_plugins=True)
+
+        assert await self.tables(db_session) == ["package_table_one", "table_one"]
+
+    async def test_plugin_migration_applied_after_project_rolled_back_first(self, migrations, db_session):
+        self.write_migration_two(migrations)
+        await migrate.apply(db_session, migrations, schema_name="public")
+        await migrate.apply(db_session, migrations, schema_name="public", include_plugins=True)
+
+        await migrate.rollback(db_session, migrations, schema_name="public", count=2, include_plugins=True)
+
+        assert await self.tables(db_session) == ["table_one"]
+
+    async def test_dependency_applied_after_its_dependent_refused(self, migrations, db_session):
+        self.write_migration_two(migrations)
+        await migrate.apply(db_session, migrations, schema_name="public")
+        # Recorded out of dependency order, as marking migrations by hand can leave them.
+        await db_session.execute(
+            "UPDATE public._pogo_migration SET applied = clock_timestamp() "
+            "WHERE migration_id = '20240317_01_abcde-initial-migration'",
+        )
+
+        with pytest.raises(error.BadMigrationError) as e:
+            await migrate.rollback(db_session, migrations, schema_name="public", count=1)
+
+        assert str(e.value) == (
+            "Can't roll back 20240317_01_abcde-initial-migration while 20240317_02_12345-second-migration, which "
+            "depends on it, is applied: the recorded application order disagrees with the migration dependencies."
+        )
+        assert await self.tables(db_session) == ["table_one", "table_two"]
+
+
 @pytest.mark.parametrize("plugin_schema", ["Plugin"])
 @pytest.mark.usefixtures("_migration_two", "_package_migration_one", "_plugin_entry_point")
 class TestPluginSchema:
