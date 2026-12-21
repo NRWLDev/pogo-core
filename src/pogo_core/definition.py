@@ -1,4 +1,4 @@
-"""Find the current definition of a view or materialized view in a project's migrations."""
+"""Find the current, or last dropped, definition of a view or materialized view in a project's migrations."""
 
 from __future__ import annotations
 
@@ -22,7 +22,7 @@ _PUNCTUATION = {TokenType.DOT, TokenType.COMMA, TokenType.L_PAREN, TokenType.R_P
 
 
 class DefinitionNotFoundError(BadMigrationError):
-    """No migration defines the object, or it has been dropped since."""
+    """No migration defines the object, or it has been dropped since (or, looking for a dropped one, it hasn't)."""
 
 
 class AmbiguousDefinitionError(BadMigrationError):
@@ -43,7 +43,8 @@ class Definition:
 
     `statement` is the latest `CREATE` statement as written, `migration` the migration it is in, and `indexes` those
     created on the object since and not dropped. `python_mentions` are python migrations after the definition whose
-    text mentions the object: they can't be parsed, so check them by hand.
+    text mentions the object: they can't be parsed, so check them by hand. For a dropped object, `dropped_in` is the
+    migration that last dropped it, and the rest describe it as it was then.
     """
 
     name: str
@@ -52,6 +53,7 @@ class Definition:
     migration: Migration
     indexes: list[Index]
     python_mentions: list[Migration]
+    dropped_in: Migration | None = None
 
 
 @dataclasses.dataclass(frozen=True)
@@ -168,20 +170,37 @@ def _ancestors(migration: Migration, by_id: dict[str, Migration]) -> set[str]:
 
 
 @dataclasses.dataclass
+class _IndexState:
+    index: Index
+    dropped_in: Migration | None = None
+
+
+@dataclasses.dataclass
 class _Replay:
     """The state of one object while replaying migrations in the order they ran."""
 
     target: str
     schema_name: str
     definition: tuple[str, Kind, Migration] | None = None
+    dropped: tuple[tuple[str, Kind, Migration], list[Index]] | None = None
     dropped_in: Migration | None = None
     definers: list[Migration] = dataclasses.field(default_factory=list)
-    indexes: dict[str | None, str] = dataclasses.field(default_factory=dict)
+    index_states: list[_IndexState] = dataclasses.field(default_factory=list)
     python_mentions: list[Migration] = dataclasses.field(default_factory=list)
+
+    def indexes(self, dropping_in: Migration | None = None) -> list[Index]:
+        """The indexes on the object, in the order they were created; dropping it in `dropping_in`, also those dropped
+        earlier in that migration, which was clearing them out of the way.
+        """
+        return [
+            state.index
+            for state in self.index_states
+            if state.dropped_in is None or (dropping_in is not None and state.dropped_in.id == dropping_in.id)
+        ]
 
     def python(self, migration: Migration) -> None:
         mention = re.compile(rf"\b{re.escape(_bare(self.target))}\b", re.IGNORECASE)
-        if self.definition is not None and mention.search(migration.path.read_text()):
+        if (self.definition or self.dropped) is not None and mention.search(migration.path.read_text()):
             self.python_mentions.append(migration)
 
     def statement(self, migration: Migration, statement: str, classified: _Statement) -> None:
@@ -189,14 +208,46 @@ class _Replay:
         if classified.action == "create" and targeted:
             self.definition = (_strip_leading_comments(statement), t.cast("Kind", classified.kind), migration)
             self.definers.append(migration)
-            self.indexes, self.python_mentions = {}, []
+            self.index_states, self.python_mentions = [], []
         elif classified.action == "drop" and targeted:
-            self.definition, self.dropped_in, self.indexes = None, migration, {}
+            if self.definition is not None:
+                self.dropped = (self.definition, self.indexes(dropping_in=migration))
+            self.definition, self.dropped_in, self.index_states = None, migration, []
         elif classified.action == "create index" and targeted and self.definition is not None:
-            self.indexes[classified.index and _bare(classified.index)] = _strip_leading_comments(statement)
+            name = classified.index and _bare(classified.index)
+            self.index_states = [state for state in self.index_states if name is None or state.index.name != name]
+            self.index_states.append(_IndexState(Index(name, _strip_leading_comments(statement))))
         elif classified.action == "drop index":
-            for index in classified.names:
-                self.indexes.pop(_bare(index), None)
+            names = {_bare(index) for index in classified.names}
+            for state in self.index_states:
+                if state.dropped_in is None and state.index.name in names:
+                    state.dropped_in = migration
+
+
+def _replay(migrations: list[Migration], name: str, schema_name: str) -> _Replay:
+    target = _qualified(_name(Postgres().tokenizer_class().tokenize(name), 0)[0], schema_name)
+    replay = _Replay(target, schema_name)
+
+    for migration in migrations:
+        if not migration.is_sql:
+            replay.python(migration)
+            continue
+        for statement in read_sql_migration(migration.path).apply_statements:
+            if classified := classify(statement):
+                replay.statement(migration, statement, classified)
+    return replay
+
+
+def _check_ordered(replay: _Replay, latest: Migration, migrations: list[Migration]) -> None:
+    ancestors = _ancestors(latest, {m.id: m for m in migrations})
+    unordered = sorted({m.id for m in replay.definers if m.id != latest.id and m.id not in ancestors})
+    if unordered:
+        msg = (
+            f"{replay.target} is defined in {latest.id} and in {', '.join(unordered)}, which {latest.id} doesn't "
+            "depend on. Migrations that redefine the same object must depend on each other: fix their dependencies "
+            "first."
+        )
+        raise AmbiguousDefinitionError(msg)
 
 
 def find_definition(migrations: t.Iterable[Migration], name: str, *, schema_name: str = "public") -> Definition:
@@ -210,37 +261,63 @@ def find_definition(migrations: t.Iterable[Migration], name: str, *, schema_name
     defines it: migrations that redefine the same object must depend on each other.
     """
     migration_list = list(migrations)
-    target = _qualified(_name(Postgres().tokenizer_class().tokenize(name), 0)[0], schema_name)
-    replay = _Replay(target, schema_name)
-
-    for migration in migration_list:
-        if not migration.is_sql:
-            replay.python(migration)
-            continue
-        for statement in read_sql_migration(migration.path).apply_statements:
-            if classified := classify(statement):
-                replay.statement(migration, statement, classified)
+    replay = _replay(migration_list, name, schema_name)
 
     if replay.definition is None:
         dropped_in = replay.dropped_in
-        msg = f"{target} was dropped in {dropped_in.id}." if dropped_in else f"No migration creates {target}."
+        msg = (
+            f"{replay.target} was dropped in {dropped_in.id}."
+            if dropped_in
+            else f"No migration creates {replay.target}."
+        )
         raise DefinitionNotFoundError(msg)
 
     statement, kind, latest = replay.definition
-    ancestors = _ancestors(latest, {m.id: m for m in migration_list})
-    unordered = sorted({m.id for m in replay.definers if m.id != latest.id and m.id not in ancestors})
-    if unordered:
-        msg = (
-            f"{target} is defined in {latest.id} and in {', '.join(unordered)}, which {latest.id} doesn't depend on. "
-            "Migrations that redefine the same object must depend on each other: fix their dependencies first."
-        )
-        raise AmbiguousDefinitionError(msg)
+    _check_ordered(replay, latest, migration_list)
 
     return Definition(
-        name=target,
+        name=replay.target,
         kind=kind,
         statement=statement,
         migration=latest,
-        indexes=[Index(index_name, index_statement) for index_name, index_statement in replay.indexes.items()],
+        indexes=replay.indexes(),
         python_mentions=replay.python_mentions,
+    )
+
+
+def find_dropped_definition(
+    migrations: t.Iterable[Migration],
+    name: str,
+    *,
+    schema_name: str = "public",
+) -> Definition:
+    """Find the definition of a dropped view or materialized view, and the indexes on it, as they were when dropped.
+
+    The counterpart of `find_definition`, to restore an object: the same arguments, migrations and rules apply.
+    `dropped_in` is the migration that last dropped it.
+
+    Raises `DefinitionNotFoundError` when no migration creates the object or it is still defined, and
+    `AmbiguousDefinitionError` as `find_definition` does for the dropped definition.
+    """
+    migration_list = list(migrations)
+    replay = _replay(migration_list, name, schema_name)
+
+    if replay.definition is not None:
+        msg = f"{replay.target} was not dropped: it is defined in {replay.definition[2].id}."
+        raise DefinitionNotFoundError(msg)
+    if replay.dropped is None:
+        msg = f"No migration creates {replay.target}."
+        raise DefinitionNotFoundError(msg)
+
+    (statement, kind, latest), indexes = replay.dropped
+    _check_ordered(replay, latest, migration_list)
+
+    return Definition(
+        name=replay.target,
+        kind=kind,
+        statement=statement,
+        migration=latest,
+        indexes=indexes,
+        python_mentions=replay.python_mentions,
+        dropped_in=replay.dropped_in,
     )
