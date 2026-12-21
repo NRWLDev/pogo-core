@@ -257,3 +257,96 @@ def test_definitions_in_a_diamond(history):
     migrations = load_migrations([*migrations, Migration(path.stem, path, None)])
 
     assert definition.find_definition(migrations, "stats").migration.id == "20240103_01_ddddd-redefine"
+
+
+def test_dropped_definition_with_its_indexes(history):
+    migrations = history(
+        ("20240101_01_aaaaa-create", "CREATE MATERIALIZED VIEW stats AS SELECT 1;\nCREATE INDEX ix_a ON stats (a);"),
+        ("20240102_01_bbbbb-redefine", "DROP MATERIALIZED VIEW stats;\nCREATE MATERIALIZED VIEW stats AS SELECT 2;"),
+        ("20240103_01_ccccc-indexes", "CREATE INDEX ix_b ON stats (b);\nCREATE INDEX ix_c ON stats (c);"),
+        ("20240104_01_ddddd-drop-index", "DROP INDEX ix_c;"),
+        ("20240105_01_eeeee-drop", "DROP INDEX ix_b;\nDROP MATERIALIZED VIEW stats;"),
+        ("20240106_01_fffff-drop-again", "DROP MATERIALIZED VIEW IF EXISTS stats;"),
+    )
+
+    found = definition.find_dropped_definition(migrations, "stats")
+
+    assert found.name == "public.stats"
+    assert found.kind == "materialized view"
+    assert found.migration.id == "20240102_01_bbbbb-redefine"
+    assert found.statement == "CREATE MATERIALIZED VIEW stats AS SELECT 2;"
+    assert found.indexes == [Index("ix_b", "CREATE INDEX ix_b ON stats (b);")]
+    assert found.python_mentions == []
+    assert found.dropped_in.id == "20240106_01_fffff-drop-again"
+
+
+def test_dropped_definition_not_dropped(history):
+    migrations = history(
+        ("20240101_01_aaaaa-create", "CREATE VIEW stats AS SELECT 1;"),
+        ("20240102_01_bbbbb-drop", "DROP VIEW stats;"),
+        ("20240103_01_ccccc-restore", "CREATE VIEW stats AS SELECT 2;"),
+    )
+
+    with pytest.raises(
+        DefinitionNotFoundError,
+        match=r"public.stats was not dropped: it is defined in 20240103_01_ccccc-restore.",
+    ):
+        definition.find_dropped_definition(migrations, "stats")
+
+
+def test_dropped_definition_never_created(history):
+    migrations = history(("20240101_01_aaaaa-drop", "DROP VIEW IF EXISTS stats;"))
+
+    with pytest.raises(DefinitionNotFoundError, match=r"No migration creates public.stats."):
+        definition.find_dropped_definition(migrations, "stats")
+
+
+def test_dropped_definition_python_mentions_reported(history):
+    migrations = history(
+        ("20240101_01_aaaaa-create", "CREATE VIEW stats AS SELECT 1;"),
+        ("20240102_01_bbbbb-touch-py", "SELECT * FROM stats"),
+        ("20240103_01_ccccc-drop", "DROP VIEW stats;"),
+        ("20240104_01_ddddd-recreate-py", "CREATE VIEW stats AS SELECT 2"),
+        fmt="py",
+    )
+
+    found = definition.find_dropped_definition(migrations, "stats")
+
+    assert [m.id for m in found.python_mentions] == ["20240102_01_bbbbb-touch-py", "20240104_01_ddddd-recreate-py"]
+
+
+def test_dropped_definitions_not_depending_on_each_other(history):
+    migrations = history(
+        ("20240101_01_aaaaa-base", "SELECT 1;"),
+        ("20240102_01_bbbbb-one", "CREATE OR REPLACE VIEW stats AS SELECT 1;", "20240101_01_aaaaa-base"),
+        ("20240102_02_ccccc-two", "CREATE OR REPLACE VIEW stats AS SELECT 2;", "20240101_01_aaaaa-base"),
+        ("20240103_01_ddddd-drop", "DROP VIEW stats;", "20240102_02_ccccc-two"),
+    )
+
+    with pytest.raises(AmbiguousDefinitionError, match=r"public.stats is defined in 20240102_02_ccccc-two and in"):
+        definition.find_dropped_definition(migrations, "stats")
+
+
+def test_unnamed_indexes_all_kept(history):
+    migrations = history(
+        ("20240101_01_aaaaa-create", "CREATE VIEW stats AS SELECT 1;\nCREATE INDEX ON stats (a);"),
+        ("20240102_01_bbbbb-index", "CREATE INDEX ON stats (b);"),
+    )
+
+    assert definition.find_definition(migrations, "stats").indexes == [
+        Index(None, "CREATE INDEX ON stats (a);"),
+        Index(None, "CREATE INDEX ON stats (b);"),
+    ]
+
+
+def test_recreated_index_replaces_the_old_one(history):
+    migrations = history(
+        ("20240101_01_aaaaa-create", "CREATE VIEW stats AS SELECT 1;\nCREATE INDEX ix_a ON stats (a);"),
+        ("20240102_01_bbbbb-index", "CREATE INDEX ix_b ON stats (b);"),
+        ("20240103_01_ccccc-reindex", "DROP INDEX ix_a;\nCREATE INDEX ix_a ON stats (a, b);"),
+    )
+
+    assert definition.find_definition(migrations, "stats").indexes == [
+        Index("ix_b", "CREATE INDEX ix_b ON stats (b);"),
+        Index("ix_a", "CREATE INDEX ix_a ON stats (a, b);"),
+    ]
