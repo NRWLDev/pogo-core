@@ -1,5 +1,12 @@
 # Changelog
 
+## v0.2.4 - 2026-12-21
+
+### Features and Improvements
+
+- Find the definition of a dropped view for restoring it [#41](https://github.com/NRWLDev/pogo-core/issues/41) [#43](https://github.com/NRWLDev/pogo-core/issues/43) [[6fc84ed](https://github.com/NRWLDev/pogo-core/commit/6fc84ed940637568396da61886f234cd0dde8748)]
+- Find the current definition of a view and the indexes on it [#38](https://github.com/NRWLDev/pogo-core/issues/38) [[ac28861](https://github.com/NRWLDev/pogo-core/commit/ac288613a0a7273f8f9dddcb614a615dcd93303a)]
+
 ## v0.2.3 - 2026-12-19
 
 ### Features and Improvements
