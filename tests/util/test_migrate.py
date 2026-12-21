@@ -407,21 +407,25 @@ class TestRollbackOrder:
 
     async def test_dependency_applied_after_its_dependent_refused(self, migrations, db_session):
         self.write_migration_two(migrations)
-        await migrate.apply(db_session, migrations, schema_name="public")
+        await migrate.apply(db_session, migrations, schema_name="public", include_plugins=True)
         # Recorded out of dependency order, as marking migrations by hand can leave them.
         await db_session.execute(
             "UPDATE public._pogo_migration SET applied = clock_timestamp() "
             "WHERE migration_id = '20240317_01_abcde-initial-migration'",
         )
+        await db_session.execute(
+            "UPDATE public._pogo_migration SET applied = clock_timestamp() WHERE plugin = 'name'",
+        )
 
         with pytest.raises(error.BadMigrationError) as e:
-            await migrate.rollback(db_session, migrations, schema_name="public", count=1)
+            await migrate.rollback(db_session, migrations, schema_name="public", count=2, include_plugins=True)
 
         assert str(e.value) == (
             "Can't roll back 20240317_01_abcde-initial-migration while 20240317_02_12345-second-migration, which "
             "depends on it, is applied: the recorded application order disagrees with the migration dependencies."
         )
-        assert await self.tables(db_session) == ["table_one", "table_two"]
+        # The plugin migration, applied last and rolled back first, is kept too.
+        assert await self.tables(db_session) == ["package_table_one", "table_one", "table_two"]
 
 
 @pytest.mark.parametrize("plugin_schema", ["Plugin"])

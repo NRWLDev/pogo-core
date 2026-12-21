@@ -101,9 +101,11 @@ async def rollback(  # noqa: PLR0913
             for schema in {m.schema_name or schema_name for m in applied}
         }
         applied_times = {m.id: times[m.schema_name or schema_name][m.id] for m in applied}
-        still_applied = {m.id for m in applied}
+        to_rollback = list(reversed(applied_order(applied, applied_times)))[:count]
 
-        for migration in list(reversed(applied_order(applied, applied_times)))[:count]:
+        # Check the whole plan first, so an inconsistent history rolls nothing back.
+        still_applied = {m.id for m in applied}
+        for migration in to_rollback:
             dependents = sorted(m.id for m in applied if migration.id in m.depends_ids and m.id in still_applied)
             if dependents:
                 msg = (
@@ -111,6 +113,9 @@ async def rollback(  # noqa: PLR0913
                     "the recorded application order disagrees with the migration dependencies."
                 )
                 raise error.BadMigrationError(msg)
+            still_applied.discard(migration.id)
+
+        for migration in to_rollback:
             try:
                 logger.warning("Rolling back %s", migration.id)
 
@@ -124,4 +129,3 @@ async def rollback(  # noqa: PLR0913
             except Exception as e:
                 msg = f"Failed to rollback {migration.id}"
                 raise error.BadMigrationError(msg) from e
-            still_applied.discard(migration.id)
